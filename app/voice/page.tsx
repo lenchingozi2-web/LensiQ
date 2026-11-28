@@ -44,7 +44,7 @@ const SOUNDSCAPES: Soundscape[] = [
 ];
 const COURSES = ['Pharmacology', 'Microbiology', 'Chemical Pathology', 'Anatomical Pathology', 'Haematology / Immunology'];
 const directTransport = process.env.NEXT_PUBLIC_LIVE_CLASS_TRANSPORT !== 'livekit';
-const directApiUrl = (path: string) => typeof window !== 'undefined' && window.location.hostname === 'lenxiq.online' ? `https://www.lenxiq.online${path}` : path;
+const directApiUrl = (path: string) => path;
 
 // Sample wall-clock time only from playback, failure and end-session events.
 function classroomEventTime() { return Date.now(); }
@@ -413,6 +413,15 @@ function VoiceTutorContent() {
   };
 
   const publishVisualFeedback = (feedback: Record<string, unknown>) => {
+    if (directTransport) {
+      const type = feedback.type;
+      const question = type === 'concept_selected' ? 'Explain this teaching point: ' + String(feedback.concept || '')
+        : type === 'structure_selected' ? 'Explain the selected structure in this lesson: ' + String(feedback.structureId || '')
+        : type === 'simulation_result' ? 'Explain this simulation result and its clinical meaning: ' + JSON.stringify(feedback).slice(0, 700)
+        : type === 'media_selected' ? 'Explain this selected part of the current diagram: ' + JSON.stringify(feedback).slice(0, 700) : '';
+      if (question) void directClass.askText(question);
+      return;
+    }
     const room = roomRef.current;
     if (!room) return;
     const payload = new TextEncoder().encode(JSON.stringify({ version: 1, ...feedback }));
@@ -481,11 +490,12 @@ function VoiceTutorContent() {
     ? { primaryBranch: materialPrimaryBranch, branches: materialBranches, sources: materialProfiles.map((profile) => profile.sourceFileName).slice(0, 20) }
     : null;
   const directClass = useDirectDeepgramClass({
-    sessionId, syllabusId: rag.ready ? rag.syllabusId : null, conversationId, courseName,
-    onVisual: (cue) => {
+    sessionId, syllabusId: rag.ready ? rag.syllabusId : null, conversationId, courseName, pace: teachingPace, muted: tutorMuted,
+    onVisual: (cue, index, packet) => {
+      visualSync.applyDirectCue(cue, index, packet);
       if (cue.mode === 'anatomy_3d' && cue.asset_url && isApprovedMedicalModelUrl(cue.asset_url)) updateVisualContext({ type: 'model', modelUrl: cue.asset_url, title: cue.title, structureId: cue.structure_id });
       else if (cue.mode === 'molecule_3d' && cue.asset_url && isApprovedMoleculeModelUrl(cue.asset_url)) { const molecule = getMoleculeAsset(cue.asset_url); if (molecule) updateVisualContext({ type: 'molecule', ...molecule }); }
-      else if (cue.mode === 'physiology_sim') updateVisualContext({ type: 'simulation', preset: cue.learning_activity as PhysiologyPreset, title: cue.title });
+      else if (cue.mode === 'physiology_sim') updateVisualContext({ type: 'simulation', preset: cue.structure_id as PhysiologyPreset, title: cue.title });
       else updateVisualContext({ type: 'whiteboard', topic: cue.title, markdown: cue.steps.map(step => '- ' + step).join('\n') });
     },
     onTranscript: (role, content) => { if (!content.trim()) return; const message: Message = { role, content: content.trim() }; setMessages(previous => [...previous, message]); messagesRef.current = [...messagesRef.current, message]; if (conversationId) void persistMessage(conversationId, message); },
@@ -494,7 +504,7 @@ function VoiceTutorContent() {
       if (!sessionStartedAtRef.current) sessionStartedAtRef.current = classroomEventTime() - elapsedSecondsRef.current * 1000;
       setBoardPending(false); setLiveStarted(true); setStudioOpen(true); setAudioState('playing'); setRuntimeState('TEACHING'); setError('');
     },
-    onStatus: setStatus, onError: setError,
+    onStatus: setStatus, onError: (message) => directFailure(new Error(message)), onComplete: () => { void endSessionRef.current('Lesson complete. Your class is saved in History.'); },
   });
 
   const stopDirectClass = directClass.stop;
@@ -1005,6 +1015,7 @@ function VoiceTutorContent() {
   const startSession = async () => {
     if (startingRef.current || connecting || connected || rag.selecting || ((rag.files.length || rag.resumeId) && !rag.ready)) return;
     startingRef.current=true;
+    if (directTransport) directClass.unlock();
     try{
       if(!await rag.validate()){
         startingRef.current=false;setError('Your previous class has ended and its temporary notes have been cleared. Select your files again, or enter using the course bank.');return;
@@ -1039,8 +1050,20 @@ function VoiceTutorContent() {
     setStatus('Opening your private live classroom…');
     if (directTransport) {
       try {
-        const openingSyllabus = rag.ready ? rag.syllabusId : null;
-        if (!openingSyllabus) throw new Error('Prepare your syllabus before entering Direct HTTPS Live Class.');
+        const healthResponse = await fetch('/api/live-class/speak', { cache: 'no-store', signal: AbortSignal.timeout(15_000) });
+        const health = await healthResponse.json().catch(() => ({}));
+        if (!healthResponse.ok) throw new Error(health.error || 'Sign in to enter Live Class.');
+        if (!health.deepgramConfigured || !health.groqConfigured) throw new Error('The live tutor voice or teaching provider is not configured.');
+        let openingSyllabus = rag.ready ? rag.syllabusId : null;
+        if (!openingSyllabus) {
+          setStatus('Preparing a lesson from your selected course…');
+          const response = await fetch('/api/rag/ingest-batch', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'course', course: courseName, focus: focusText || topicFocus }), signal: AbortSignal.timeout(40_000) });
+          const source = await response.json().catch(() => ({}));
+          if (!response.ok || typeof source.text !== 'string') throw new Error(source.error || 'The course lesson is unavailable.');
+          openingSyllabus = await rag.uploadAndCompile([new File([source.text], courseName + ' course bank.txt', { type: 'text/plain' })]) || null;
+          if (!openingSyllabus) throw new Error('The first explanation could not be prepared.');
+        }
         const conversation = await createConversation();
         const reservationResponse = await fetch(directApiUrl('/api/live-class/session'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ syllabusId: openingSyllabus, courseName, conversationId: conversation.id }), signal: AbortSignal.timeout(30_000) }).catch((failure: unknown) => { throw new Error('Session route: ' + (failure instanceof Error ? failure.message : 'network failure')); });
         const reservation = await reservationResponse.json().catch(() => ({}));
@@ -1539,6 +1562,11 @@ function VoiceTutorContent() {
 
 
   const toggleTutorAudio = async () => {
+    if (directTransport) {
+      const muted = !tutorMutedRef.current; tutorMutedRef.current = muted; setTutorMuted(muted);
+      if (!muted && audioState === 'blocked') await retryDirectAudio();
+      return;
+    }
     const nextMuted = audioState==='blocked'?false:!tutorMutedRef.current;
     if(!nextMuted)void unlockPlaybackAudio().catch(()=>undefined);
     tutorMutedRef.current = nextMuted;
@@ -1657,7 +1685,7 @@ function VoiceTutorContent() {
       {rag.flagged.length>0&&<p className="text-[11px] text-amber-200">Using original notes for {rag.flagged.length} concepts</p>}
       {rag.error&&<p className="text-[11px] text-amber-200">{rag.error} {rag.resumeId&&<button className="pointer-events-auto underline" onClick={()=>void rag.uploadAndCompile().catch(()=>undefined)}>Resume indexing</button>}</p>}
       {liveStorageNotice && <p className="max-w-xs text-[10px] font-semibold text-amber-200">{liveStorageNotice}</p>}</div>
-      <ClassroomControls microphoneActive={!micMuted} vadDetected={micHearing} purgeStatus={syllabusLessonStatus} onEnd={() => void endSession()} />
+      <ClassroomControls microphoneActive={directTransport ? directClass.phase === 'listening' : !micMuted} vadDetected={micHearing} purgeStatus={syllabusLessonStatus} onEnd={() => void endSession()} />
     </header>}
 
     {connected && ((tutorFailure&&recoveryAttempts>=2)||audioState==='blocked')&&<aside role="alert" className="absolute inset-x-3 top-28 z-50 mx-auto max-w-lg rounded-xl border border-amber-300/40 bg-slate-950 p-3 text-sm text-amber-100">
@@ -1666,7 +1694,7 @@ function VoiceTutorContent() {
     </aside>}
     {connected && rag.ready && <SyllabusNavigatorRail nodes={rag.tree}
       activeNodeId={visualSync.conceptId??lesson.state?.current_node_id}
-      onJump={(id) => void navigateSyllabusLesson('jump', id).catch((failure) => setError(failure instanceof Error ? failure.message : 'Unable to jump to concept'))} />}
+      onJump={(id) => void (directTransport ? directClass.navigate('jump', id) : navigateSyllabusLesson('jump', id)).catch((failure) => setError(failure instanceof Error ? failure.message : 'Unable to jump to concept'))} />}
     {connected && !studioOpen && <main className="fixed inset-0 z-20 flex h-[100dvh] w-full items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_35%,rgba(232,162,61,.16),transparent_30%),linear-gradient(145deg,#101827,#070b13)] px-6 pb-10 pt-24 text-white sm:px-10">
       <div className="absolute inset-0 opacity-40 [background-image:linear-gradient(rgba(255,255,255,.045)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.045)_1px,transparent_1px)] [background-size:48px_48px]" />
       <div className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center text-center">
@@ -1703,13 +1731,14 @@ function VoiceTutorContent() {
           <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${!liveStarted ? 'animate-pulse bg-[#e8a23d]' : voiceActive ? 'animate-pulse bg-[#e8a23d]' : micMuted ? 'bg-rose-400' : micHearing ? 'bg-emerald-300' : 'bg-emerald-500/70'}`} />
           <Waveform active={micHearing} level={micMuted ? 0 : micLevel} compact />
           <div className="min-w-0" aria-live="polite">
-            <p className="truncate text-[11px] font-bold sm:text-xs">{directTransport ? (error ? 'Class paused · retry audio' : directClass.playing ? 'Tutor speaking' : boardPending ? 'Preparing your first explanation' : status) : reconnectingTutor?'Continuing your lesson…':tutorFailure?(recoveryAttempts<2?'Continuing your lesson…':'Class paused · tutor unavailable'):pressToTalk && (pressPhase === 'holding' || pressPhase === 'listening') ? (micHearing?'Hearing you — release when finished':'Listening — speak, then release') : pressToTalk && pressPhase === 'processing' ? (lastHeard?'Preparing your answer':'Transcribing your question') : !autoLesson?'Paused':boardPending&&rag.ready?'Preparing your first explanation':voiceActive?'Tutor speaking': pressToTalk && !voiceActive ? 'Hold to ask your tutor' : classroomStatus({started:liveStarted,blocked:audioState==='blocked',muted:micMuted,hearing:micHearing,speaking:voiceActive,paused:!autoLesson,state:runtimeState})}</p>
+            <p className="truncate text-[11px] font-bold sm:text-xs">{directTransport ? (error ? 'Class paused · retry audio' : directClass.phase === 'holding' || directClass.phase === 'listening' ? 'Listening — release to send' : directClass.phase === 'processing' ? status : directClass.playing ? 'Tutor speaking' : boardPending ? 'Preparing your first explanation' : status) : reconnectingTutor?'Continuing your lesson…':tutorFailure?(recoveryAttempts<2?'Continuing your lesson…':'Class paused · tutor unavailable'):pressToTalk && (pressPhase === 'holding' || pressPhase === 'listening') ? (micHearing?'Hearing you — release when finished':'Listening — speak, then release') : pressToTalk && pressPhase === 'processing' ? (lastHeard?'Preparing your answer':'Transcribing your question') : !autoLesson?'Paused':boardPending&&rag.ready?'Preparing your first explanation':voiceActive?'Tutor speaking': pressToTalk && !voiceActive ? 'Hold to ask your tutor' : classroomStatus({started:liveStarted,blocked:audioState==='blocked',muted:micMuted,hearing:micHearing,speaking:voiceActive,paused:!autoLesson,state:runtimeState})}</p>
             <p className="hidden truncate text-[10px] text-white/55 sm:block">{pressToTalk ? 'Hold → speak → release for an answer' : micMuted ? 'Tap mic to unmute' : micHearing ? 'Your voice is reaching the class' : lastHeard ? `Heard: ${lastHeard}` : 'Speak anytime · interrupt naturally'}</p>
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1 sm:gap-2">
           <button type="button" onClick={() => {
             const next = !autoLessonRef.current;
+            if (directTransport) { autoLessonRef.current = next; setAutoLesson(next); if (next) directClass.resume(); else directClass.pause(); return; }
             if(rag.ready){
               void navigateSyllabusLesson(next?'resume':'pause').then(reply=>{
                 const running=reply.state.phase==='TEACHING_NODE';
@@ -1723,8 +1752,8 @@ function VoiceTutorContent() {
             else clearLessonContinueTimer();
           }} aria-label={autoLesson ? 'Pause after this teaching segment' : 'Continue teaching automatically'} aria-pressed={autoLesson} className="min-h-10 rounded-xl border border-white/15 bg-white/10 px-2 py-2 text-[11px] font-bold sm:px-3">{autoLesson ? 'Pause' : 'Resume'}</button>
           <button type="button" onClick={() => setShowTranscript((value) => !value)} aria-label={showTranscript ? 'Hide transcript' : 'Show transcript'} aria-pressed={showTranscript} className="min-h-10 rounded-xl border border-white/15 bg-white/10 px-2 py-2 text-[11px] font-bold sm:px-3">Notes</button>
-<ClassAudioOptions pace={teachingPace} onPaceChange={changePace} muted={tutorMuted} blocked={audioState==='blocked'} onSound={()=>void toggleTutorAudio()} pressToTalk={pressToTalk} onMode={changeMicrophoneMode} voiceMode={directClass.mode} onVoiceMode={directClass.setMode}/>
-          {pressToTalk ? <HoldToAsk phase={pressPhase} onHold={(held)=>{ if (directTransport) { if (held) void directClass.ask(); } else setPressMicrophone(held); }}/> : <button type="button" onClick={()=>void toggleMicrophone()} aria-label={micMuted?'Unmute microphone':'Mute microphone'} className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#e8a23d] text-[#0b1422]">{micMuted?'×':'●'}</button>}
+<ClassAudioOptions pace={teachingPace} onPaceChange={changePace} muted={tutorMuted} blocked={audioState==='blocked'} onSound={()=>void toggleTutorAudio()} pressToTalk={pressToTalk} onMode={directTransport ? undefined : changeMicrophoneMode} voiceMode={directClass.mode} onVoiceMode={directClass.setMode}/>
+          {directTransport || pressToTalk ? <HoldToAsk phase={directTransport ? directClass.phase : pressPhase} onHold={(held, cancel)=>{ if (directTransport) void directClass.hold(held, cancel); else setPressMicrophone(held, cancel); }}/> : <button type="button" onClick={()=>void toggleMicrophone()} aria-label={micMuted?'Unmute microphone':'Mute microphone'} className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#e8a23d] text-[#0b1422]">{micMuted?'×':'●'}</button>}
 
         </div>
       </ClassroomDock>
@@ -1737,3 +1766,4 @@ function VoiceTutorContent() {
 export default function VoicePage() {
   return <Suspense fallback={<div className="min-h-screen bg-[#080d16]" />}><VoiceTutorContent /></Suspense>;
 }
+

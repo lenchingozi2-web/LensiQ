@@ -3,9 +3,9 @@
 import {progressiveAnchors} from '@/lib/live-class/board-notes';
 import { acceptTutorPacket } from '@/lib/live-class/tutor-identity';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RoomEvent, type Room, type RemoteParticipant } from 'livekit-client';
-import { parseTeachingPacket, parseVisualCue, type VisualCue, type Citation } from '@/lib/live-class/visual-protocol';
+import { parseTeachingPacket, parseVisualCue, type TeachingPacket, type VisualCue, type Citation } from '@/lib/live-class/visual-protocol';
 
 type VisualSnapshot={active_mode:string;concept_node_id:string;cue_index:number;whiteboard_snapshot:string[];active_cue:VisualCue};
 export function useVisualSyncEngine(room:Room|null,sessionId:string|null){
@@ -76,6 +76,17 @@ export function useVisualSyncEngine(room:Room|null,sessionId:string|null){
     room.on(RoomEvent.DataReceived,receive);
     return()=>{room.off(RoomEvent.DataReceived,receive);};
   },[room,sessionId]);
+  const applyDirectCue=useCallback((next:VisualCue,index:number,packet:TeachingPacket)=>{
+    const changed=lastConceptRef.current!==packet.concept_node_id;
+    if(next.mode!=='whiteboard_scratchpad'){
+      lastConceptRef.current=packet.concept_node_id;lastIndexRef.current=index;
+      setSteps(previous=>changed?[...next.steps]:progressiveAnchors(previous,next.steps));
+    }
+    versionRef.current=packet.state_version;
+    setConceptId(packet.concept_node_id);setCueIndex(index);setCueCount(packet.visual_cues.length);
+    setCue(next);setCitations(next.citations);setComplete(false);
+  },[]);
   const reset=()=>{setCue(null);setCueIndex(-1);setConceptId(null);setSteps([]);setCitations([]);setComplete(false);versionRef.current=0;lastConceptRef.current=null;lastIndexRef.current=-1;};
-  return {cue,cueIndex,cueCount,conceptId,steps,citations,complete,reset};
+  return {cue,cueIndex,cueCount,conceptId,steps,citations,complete,reset,applyDirectCue};
 }
+

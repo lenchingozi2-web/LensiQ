@@ -1,0 +1,195 @@
+"""Exercise the deployed direct tutor through its authenticated student APIs.
+
+Use one disposable account and tiny synthetic notes. Never touch learner files.
+The server supplies all model credentials; this client never retrieves them.
+"""
+import http.cookiejar
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+APP = 'https://www.lenxiq.online'
+DB = 'https://hixvbcrrklyajhkyliay.supabase.co'
+KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
+if os.environ.get('NEXT_PUBLIC_SUPABASE_URL', '').rstrip('/') != DB:
+    raise RuntimeError('Wrong validation project')
+browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+report = {'checks': [], 'timingsSeconds': {}}
+user_id = syllabus_id = session_id = None
+storage_paths = []
+
+
+def request(path, body=None, *, service=False, method=None, raw=None, headers=None):
+    url = (DB if service else APP) + path
+    hdr = {'Origin': APP, 'User-Agent': 'LenxiQ-Direct-Class-Validation/1.0', **(headers or {})}
+    if service:
+        hdr.update({'apikey': KEY, 'Authorization': 'Bearer ' + KEY})
+    if body is not None:
+        raw = json.dumps(body).encode()
+        hdr['Content-Type'] = 'application/json'
+    req = urllib.request.Request(url, data=raw, method=method or ('POST' if raw is not None else 'GET'), headers=hdr)
+    try:
+        with (urllib.request.urlopen if service else browser.open)(req, timeout=60) as response:
+            data = response.read()
+            return json.loads(data) if data and 'json' in response.headers.get('content-type', '') else data
+    except urllib.error.HTTPError as error:
+        # Application error messages contain stage/provider status, never credentials.
+        detail = ''
+        if not service:
+            try:
+                detail = str(json.loads(error.read()).get('error', ''))[:650]
+            except Exception:
+                pass
+        raise RuntimeError(f'HTTP {error.code} at {path.split("?")[0]}: {detail}') from None
+
+
+def checked(name, fn):
+    began = time.monotonic()
+    value = fn()
+    report['checks'].append(name)
+    report['timingsSeconds'][name] = round(time.monotonic() - began, 2)
+    print('PASS ' + name, flush=True)
+    return value
+
+
+def upload_course():
+    global syllabus_id
+    # The actual no-upload entry first requests a course lesson, then compiles it
+    # using the same ephemeral document pipeline as a student's notes.
+    source = request('/api/rag/ingest-batch', {'action': 'course', 'course': 'Anatomical Pathology', 'focus': 'Acute inflammation: vascular permeability, oedema and neutrophil recruitment'})
+    text = source.get('text', '')
+    if len(text) < 700 or source.get('sourceMode') != 'course-knowledge-and-bank':
+        raise RuntimeError('Course entry returned no usable teaching evidence')
+    payload = text.encode()
+    prepared = request('/api/rag/ingest-batch', {'action': 'prepare', 'files': [{'name': 'Direct tutor test.txt', 'size': len(payload), 'type': 'text/plain'}]})
+    syllabus_id = prepared['syllabusId']
+    upload = prepared['uploads'][0]
+    storage_paths.append(upload['path'])
+    boundary = 'lenxiq' + uuid.uuid4().hex
+    multipart = (f'--{boundary}\r\nContent-Disposition: form-data; name="cacheControl"\r\n\r\n3600\r\n'
+                 f'--{boundary}\r\nContent-Disposition: form-data; name=""; filename="Direct tutor test.txt"\r\nContent-Type: text/plain\r\n\r\n').encode() + payload + f'\r\n--{boundary}--\r\n'.encode()
+    request('/storage/v1/object/upload/sign/study-documents/' + urllib.parse.quote(upload['path'], safe='/') + '?token=' + urllib.parse.quote(upload['token'], safe=''),
+            service=True, method='PUT', raw=multipart, headers={'Content-Type': 'multipart/form-data; boundary=' + boundary, 'x-upsert': 'false'})
+    request('/api/rag/ingest-batch', {'action': 'confirm', 'documentId': upload['documentId']})
+    def step(action, **extra):
+        return request('/api/rag/compile-syllabus', {'syllabusId': syllabus_id, 'action': action, **extra})
+    step('prepare')
+    offset, concepts = 0, []
+    for _ in range(10):
+        part = step('parse', itemId=upload['documentId'], offset=offset)
+        concepts.extend(part.get('ids', []))
+        if part.get('done'):
+            break
+        offset = part['next']
+    else:
+        raise RuntimeError('Small course fixture exceeded its indexing budget')
+    step('publish')
+    if not concepts:
+        rows = request('/rest/v1/syllabus_concept_nodes?select=id&syllabus_id=eq.' + syllabus_id + '&user_id=eq.' + user_id + '&node_type=eq.concept&order=sort_order&limit=2', service=True)
+        concepts = [row['id'] for row in rows]
+    if not concepts:
+        raise RuntimeError('No teachable course concepts')
+    step('lesson', itemId=concepts[0])
+
+
+def decoded_speech(text):
+    audio = request('/api/live-class/speak', {'text': text, 'sessionId': session_id, 'voiceModel': 'max_hours:male', 'mode': 'max_hours'})
+    if not isinstance(audio, bytes) or len(audio) < 300:
+        raise RuntimeError('No MP3 audio was returned')
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / 'tutor.mp3'
+        path.write_bytes(audio)
+        result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(path)], capture_output=True, text=True, check=True)
+        if float(result.stdout.strip()) <= 0.2:
+            raise RuntimeError('Audio has no usable duration')
+
+
+def main():
+    global user_id, session_id
+    email = 'lenxiq-direct-test-' + uuid.uuid4().hex + '@example.invalid'
+    password = secrets.token_urlsafe(40)
+    created = request('/auth/v1/admin/users', {'email': email, 'password': password, 'email_confirm': True,
+        'app_metadata': {'lenxiq_live_validation': True}}, service=True)
+    user_id = created.get('id') or created.get('user', {}).get('id')
+    if not user_id:
+        raise RuntimeError('No disposable validation account')
+    # Open access is the current product policy; exercise an ordinary student.
+    request('/auth/password', raw=urllib.parse.urlencode({'email': email, 'password': password, 'next': '/voice?mode=class'}).encode(), headers={'Content-Type': 'application/x-www-form-urlencoded'})
+    configuration = request('/api/live-class/speak')
+    if not configuration.get('deepgramConfigured') or not configuration.get('groqConfigured'):
+        raise RuntimeError('A direct tutor provider is not configured')
+    report['checks'].append('AUTHENTICATED_DIRECT_PROVIDER_CONFIGURATION')
+    checked('COURSE_ENTRY_UPLOAD_INDEX_AND_FIRST_EXPLANATION', upload_course)
+    conversation = request('/api/teaching/conversations', {'courseName': 'Anatomical Pathology', 'title': 'Disposable direct classroom verification', 'sessionType': 'live_class'})
+    reservation = request('/api/live-class/session', {'courseName': 'Anatomical Pathology', 'syllabusId': syllabus_id, 'conversationId': conversation['conversation']['id']})
+    session_id = reservation['sessionId']
+    def lesson(action, **values):
+        return request('/api/live-class/orchestrate', {'action': action, 'sessionId': session_id, 'transport': 'direct-deepgram', **values})
+    boot = lesson('bootstrap', syllabusId=syllabus_id)
+    start = checked('DIRECT_BOOTSTRAP_AND_FIRST_PACKET', lambda: lesson('start', stateVersion=boot['state']['state_version']))
+    packet = start.get('packet', {})
+    cues = packet.get('visual_cues', [])
+    if len(cues) < 2 or any(not cue.get('steps') for cue in cues):
+        raise RuntimeError('No progressive teaching cues')
+    checked('DEEPGRAM_MP3_DECODED', lambda: decoded_speech(cues[0]['spoken_text']))
+    answer = checked('QUESTION_ANSWER_AND_WHITEBOARD_NOTES', lambda: request('/api/live-class/answer', {'sessionId': session_id, 'question': 'Why does increased vascular permeability cause swelling?'}))
+    if len(answer.get('answer', '')) < 30 or not answer.get('notes'):
+        raise RuntimeError('Question returned no explanation or board notes')
+    checked('ANSWER_MP3_DECODED', lambda: decoded_speech(answer['answer'][:800]))
+    unchanged = lesson('state')['state']
+    if any(unchanged[key] != start['state'][key] for key in ['cursor', 'current_node_id', 'state_version']):
+        raise RuntimeError('Answer changed the lesson position')
+    report['checks'].append('QUESTION_PRESERVED_LESSON_CURSOR')
+    if packet.get('segment_count', 1) > 1:
+        advanced = lesson('segment', stateVersion=unchanged['state_version'], segmentIndex=1)
+        if advanced.get('packet', {}).get('segment_index') != 1:
+            raise RuntimeError('Did not advance to the next teaching segment')
+    else:
+        advanced = lesson('next', stateVersion=unchanged['state_version'])
+        if advanced['state']['cursor'] <= unchanged['cursor'] and advanced['state']['phase'] != 'COMPLETED':
+            raise RuntimeError('Did not advance to the next concept')
+    report['checks'].append('ORDERED_SEGMENT_OR_CONCEPT_PROGRESSION')
+    request('/api/live-class/session', {'sessionId': session_id, 'durationSeconds': 0}, method='DELETE')
+    rows = request('/rest/v1/study_syllabi?select=status&user_id=eq.' + user_id + '&id=eq.' + syllabus_id, service=True)
+    if rows and rows[0]['status'] != 'purged':
+        raise RuntimeError('Temporary syllabus was not purged on class end')
+    report['checks'].append('SESSION_END_AND_EPHEMERAL_PURGE')
+
+
+failure = None
+try:
+    main()
+except Exception as error:
+    failure = f'{type(error).__name__}: {error}'
+    report['error'] = failure
+finally:
+    if user_id:
+        cleanup_errors = []
+        operations = []
+        if session_id:
+            operations.append(lambda: request('/api/live-class/session', {'sessionId': session_id, 'durationSeconds': 0}, method='DELETE'))
+        if storage_paths:
+            operations.append(lambda: request('/storage/v1/object/study-documents', {'prefixes': storage_paths}, service=True, method='DELETE'))
+        operations.append(lambda: request('/auth/v1/admin/users/' + user_id, service=True, method='DELETE'))
+        for operation in operations:
+            try:
+                operation()
+            except Exception as error:
+                cleanup_errors.append(str(error))
+        if cleanup_errors:
+            report['cleanupError'] = cleanup_errors
+            failure = failure or 'Disposable fixture cleanup failed'
+        else:
+            report['checks'].append('DISPOSABLE_ACCOUNT_AND_FILES_REMOVED')
+    Path('direct-classroom-validation.json').write_text(json.dumps(report, indent=2))
+    print(json.dumps(report), flush=True)
+if failure:
+    raise RuntimeError(failure)
