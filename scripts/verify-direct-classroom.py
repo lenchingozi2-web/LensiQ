@@ -112,6 +112,19 @@ def decoded_speech(text):
             raise RuntimeError('Audio has no usable duration')
 
 
+def transcribed_question():
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / 'question.wav'
+        subprocess.run(['espeak-ng', '-s', '155', '-w', str(path), 'Why does tissue swell during inflammation?'], check=True, capture_output=True)
+        boundary = 'lenxiq' + uuid.uuid4().hex
+        data = (f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="question.wav"\r\nContent-Type: audio/wav\r\n\r\n').encode() + path.read_bytes() + f'\r\n--{boundary}--\r\n'.encode()
+        result = request('/api/live-class/transcribe', raw=data, headers={'Content-Type': 'multipart/form-data; boundary=' + boundary})
+        transcript = result.get('transcript', '').strip()
+        if len(transcript) < 10:
+            raise RuntimeError('Recorded question returned no usable transcription')
+        return transcript
+
+
 def main():
     global user_id, session_id
     email = 'lenxiq-direct-test-' + uuid.uuid4().hex + '@example.invalid'
@@ -140,7 +153,8 @@ def main():
     if len(cues) < 2 or any(not cue.get('steps') for cue in cues):
         raise RuntimeError('No progressive teaching cues')
     checked('DEEPGRAM_MP3_DECODED', lambda: decoded_speech(cues[0]['spoken_text']))
-    answer = checked('QUESTION_ANSWER_AND_WHITEBOARD_NOTES', lambda: request('/api/live-class/answer', {'sessionId': session_id, 'question': 'Why does increased vascular permeability cause swelling?'}))
+    question = checked('RECORDED_QUESTION_TRANSCRIBED', transcribed_question)
+    answer = checked('QUESTION_ANSWER_AND_WHITEBOARD_NOTES', lambda: request('/api/live-class/answer', {'sessionId': session_id, 'question': question}))
     if len(answer.get('answer', '')) < 30 or not answer.get('notes'):
         raise RuntimeError('Question returned no explanation or board notes')
     checked('ANSWER_MP3_DECODED', lambda: decoded_speech(answer['answer'][:800]))

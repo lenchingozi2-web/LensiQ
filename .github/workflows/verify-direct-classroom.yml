@@ -41,6 +41,12 @@ jobs:
             sleep 10
           done
           exit 1
+      - name: Install audio validation tools
+        run: |
+          if ! command -v espeak-ng >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq espeak-ng ffmpeg
+          fi
       - name: Check direct student startup, speech, questions, progression and purge
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
