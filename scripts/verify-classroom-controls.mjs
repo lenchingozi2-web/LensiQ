@@ -16,10 +16,11 @@ try{
  const harness=`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
  import {ClassroomViewport,ClassroomDock} from '${resolve('components/voice/ClassroomViewport.tsx')}';
  import HoldToAsk from '${resolve('components/voice/HoldToAsk.tsx')}';
+ import ClassroomAudioNotice from '${resolve('components/voice/ClassroomAudioNotice.tsx')}';
  import ClassAudioOptions from '${resolve('components/voice/ClassAudioOptions.tsx')}';
- window.calls=[];window.contextBlocked=false;
+ window.calls=[];window.contextBlocked=false;window.retryClicks=0;
  function App(){const [phase,setPhase]=useState('idle'),[pace,setPace]=useState(.94);
- return <ClassroomViewport active={true} className="fixture-root"><div style={{height:900}}>Lecture board</div><ClassroomDock><p role="status">{phase}</p><div className="dock-actions"><button>Pause</button><button>Notes</button><HoldToAsk phase={phase} onHold={(on,cancel)=>{window.calls.push({on,cancel:Boolean(cancel)});setPhase(on?'holding':'idle');}}/>
+ return <ClassroomViewport active={true} className="fixture-root"><div style={{height:900}}>Lecture board</div><ClassroomAudioNotice message="The tutor audio download was interrupted. Your lesson position is saved." onRetry={()=>{window.retryClicks++;}}/><ClassroomDock><p role="status">{phase}</p><div className="dock-actions"><button>Pause</button><button>Notes</button><HoldToAsk phase={phase} onHold={(on,cancel)=>{window.calls.push({on,cancel:Boolean(cancel)});setPhase(on?'holding':'idle');}}/>
  <ClassAudioOptions pace={pace} onPaceChange={v=>{setPace(v);window.lastPace=v;}} muted={false} blocked={false} onSound={()=>{}} pressToTalk={true} onMode={()=>{}}/></div></ClassroomDock></ClassroomViewport>}
  createRoot(document.getElementById('root')).render(<App/>);`;
  const compiled=await build({stdin:{contents:harness,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'},nodePaths:[resolve('node_modules')]});
@@ -34,10 +35,15 @@ try{
  const box=await button.boundingBox();assert.ok(box);
  for(const viewport of [{width:360,height:640},{width:412,height:732},{width:740,height:360}]){
    await page.setViewportSize(viewport);await page.waitForTimeout(100);
+   const notice=await page.getByTestId('classroom-audio-error').boundingBox(), dock=await page.getByRole('region',{name:'Live Class controls'}).boundingBox();
+   assert.ok(notice&&dock&&notice.y>=0&&notice.y+notice.height<dock.y,'Audio errors must stay above the complete control dock');
    for(const control of [button,page.getByText('Voice & pace',{exact:true}),page.getByText('Pause',{exact:true})]){const rect=await control.boundingBox();assert.ok(rect&&rect.y>=0&&rect.y+rect.height<=viewport.height-10,'Every control must fit the visible mobile viewport');}
  }
  await page.setViewportSize({width:360,height:800});await page.waitForTimeout(100);
  console.log('PASS_COMPLETE_MOBILE_DOCK_PORTRAIT_LANDSCAPE_AND_VIEWPORT_RESIZE');
+ await page.getByRole('button',{name:'Retry audio',exact:true}).click();
+ assert.equal(await page.evaluate(()=>window.retryClicks),1);
+ console.log('PASS_AUDIO_ERROR_NOTICE_NEVER_COVERS_MOBILE_CONTROLS');
  const actual=await button.boundingBox();const cdp=await page.context().newCDPSession(page),point={x:actual.x+actual.width/2,y:actual.y+actual.height/2};
  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
  await page.getByRole('status').filter({hasText:'holding'}).waitFor();
