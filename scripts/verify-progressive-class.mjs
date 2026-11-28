@@ -60,11 +60,13 @@ try{
   assert.equal(await enter.isEnabled(),true);
   assert.equal(published,true);assert.ok(treeReads>=1);
   await page.getByText('Source index ready',{exact:false}).waitFor({timeout:45000});
-  assert.equal(attempts.size,68);assert.equal(attempts.get('concept-2'),2);assert.equal(attempts.get('concept-11'),3);
-  assert.ok(peak<=3&&peak>1);assert.equal(await enter.isEnabled(),true);
-  console.log('Passed 360px touch UI: entry after two cited passages, three concurrent requests, dropped response retried and exhausted node isolated.');
+  assert.equal(attempts.size,2, 'Only the two opening concepts receive optional enrichment before entry');
+  assert.equal(attempts.get('concept-0'),1);assert.equal(attempts.get('concept-1'),1);
+  assert.ok(peak<=1);assert.equal(await enter.isEnabled(),true);
+  console.log('Passed 360px touch UI: entry after two cited passages, bounded opening enrichment and the complete deterministic source index.');
 }catch(error){
   console.error('Classroom state at failure:',(await page.locator('body').innerText()).slice(-1600));
   console.error('Indexed requests:',attempts.size,'tree reads:',treeReads,'published:',published);
   throw error;
 }finally{releaseOpening();releaseIndex();await browser.close();}
+
