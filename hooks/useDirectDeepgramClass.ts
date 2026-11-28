@@ -38,11 +38,22 @@ export function useDirectDeepgramClass(options: Options) {
     const combined = AbortSignal.any([signal, requestAbort.current.signal]); combined.throwIfAborted();
     let url = cacheRef.current.get(key);
     if (!url) {
-      const response = await fetch('/api/live-class/speak', { method: 'POST', headers: { 'content-type': 'application/json' },
+      let response: Response;
+      try { response = await fetch('/api/live-class/speak', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text, voiceModel: `${voiceMode}:male`, mode: voiceMode, sessionId: current.current.sessionId }),
         signal: AbortSignal.any([combined, AbortSignal.timeout(35_000)]) });
+      } catch (error) {
+        if (combined.aborted) throw error;
+        throw new Error('The tutor audio request could not connect. Your lesson position is saved. Retry audio to continue.');
+      }
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Audio synthesis failed (HTTP ${response.status}).`);
-      const blob = await response.blob(); combined.throwIfAborted();
+      let blob: Blob;
+      try { blob = await response.blob(); }
+      catch (error) {
+        if (combined.aborted) throw error;
+        throw new Error('The tutor audio download was interrupted. Your lesson position is saved. Retry audio to continue.');
+      }
+      combined.throwIfAborted();
       if (!blob.size || !blob.type.startsWith('audio/')) throw new Error('The voice service returned no playable audio.');
       setCharacterCount(count => count + Number(response.headers.get('dg-char-count') || text.length));
       url = URL.createObjectURL(blob); cacheRef.current.set(key, url);

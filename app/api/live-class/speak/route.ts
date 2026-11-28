@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { chunkMedicalSpeech } from '@/lib/voice/medical-speech';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+const MAX_AUDIO_BYTES = 1024 * 1024;
 const VOICES: Record<string, string> = {
   'max_hours:male': 'aura-orpheus-en', 'max_hours:female': 'aura-athena-en',
   'studio_clarity:male': 'aura-2-orpheus-en', 'studio_clarity:female': 'aura-2-athena-en',
@@ -32,22 +34,52 @@ export async function POST(request: Request) {
   if (!key) { console.error('DEEPGRAM_API_KEY missing on server'); return NextResponse.json({ error: 'DEEPGRAM_API_KEY missing on server' }, { status: 503 }); }
   const response = await fetch(`https://api.deepgram.com/v1/speak?model=${encodeURIComponent(voice)}&encoding=mp3&bit_rate=32000`, {
     method: 'POST', headers: { Authorization: `Token ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: normalized }), signal: AbortSignal.timeout(30_000),
+    body: JSON.stringify({ text: normalized }), signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
   });
   if (!response.ok) {
     const message = 'Deepgram HTTP ' + response.status + (response.status === 401 ? ': check the server API key' : response.status === 400 ? ': provider rejected the audio request' : response.status === 402 ? ': check account credits' : response.status === 429 ? ': rate limited' : ': synthesis failed');
     console.error('Direct Deepgram synthesis failed', { status: response.status, requestId: response.headers.get('dg-request-id'), voice });
     return NextResponse.json({ error: message, providerStatus: response.status }, { status: response.status === 402 || response.status === 429 ? response.status : 502 });
   }
-  const headers = new Headers(response.headers);
-  headers.set('content-type', 'audio/mpeg');
-  headers.set('cache-control', 'private, no-store');
-  headers.set('dg-char-count', String(normalized.length));
-  headers.delete('content-length');
-  return new Response(response.body, { status: 200, headers });
+  // Node fetch decodes gzip/br bodies but retains their upstream headers.
+  // Forwarding those headers makes browsers decompress an already decoded MP3.
+  // Read the bounded short passage before sending 200: an upstream disconnect
+  // must become a JSON error rather than a truncated successful audio stream.
+  if (!response.headers.get('content-type')?.toLowerCase().startsWith('audio/') || !response.body) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('Voice service returned no audio body');
+  }
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > MAX_AUDIO_BYTES) {
+        await reader.cancel();
+        throw new Error('Voice passage exceeded the audio download limit');
+      }
+      parts.push(part.value);
+    }
+  } finally { reader.releaseLock(); }
+  if (!bytes) throw new Error('Voice service returned an empty audio body');
+  const audio = new Uint8Array(bytes);
+  let offset = 0;
+  for (const part of parts) { audio.set(part, offset); offset += part.byteLength; }
+  // Only application-owned headers cross the proxy boundary. The hosting
+  // platform supplies its own transfer/compression headers for these bytes.
+  const headers = new Headers({
+    'content-type': 'audio/mpeg', 'cache-control': 'private, no-store',
+    'dg-char-count': String(normalized.length), 'x-classroom-audio': 'complete-mp3-v1',
+  });
+  const requestId = response.headers.get('dg-request-id');
+  if (requestId) headers.set('dg-request-id', requestId);
+  return new Response(audio, { status: 200, headers });
   } catch (error) {
     const reason = error instanceof Error ? error.name + ': ' + error.message : 'unknown failure';
     console.error('Direct speak route failed', reason);
-    return NextResponse.json({ error: 'Speak route HTTP 502: ' + reason }, { status: 502 });
+    return NextResponse.json({ error: 'The tutor audio download was interrupted. Your lesson position is saved. Retry audio to continue.', code: 'audio_download_failed' }, { status: 502 });
   }
 }

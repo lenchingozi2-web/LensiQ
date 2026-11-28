@@ -21,7 +21,8 @@ DB = 'https://hixvbcrrklyajhkyliay.supabase.co'
 KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
 if os.environ.get('NEXT_PUBLIC_SUPABASE_URL', '').rstrip('/') != DB:
     raise RuntimeError('Wrong validation project')
-browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+cookie_jar = http.cookiejar.CookieJar()
+browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
 report = {'checks': [], 'timingsSeconds': {}}
 user_id = syllabus_id = session_id = None
 storage_paths = []
@@ -125,6 +126,56 @@ def transcribed_question():
         return transcript
 
 
+def browser_audio():
+    # The HTTP client/ffprobe check does not exercise Chrome content decoding,
+    # blob downloads or media playback. Keep those boundaries in the live check.
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        chrome = playwright.chromium.launch(args=['--autoplay-policy=document-user-activation-required'])
+        try:
+            context = chrome.new_context(viewport={'width': 360, 'height': 800}, is_mobile=True, has_touch=True)
+            context.add_cookies([{'name': cookie.name, 'value': cookie.value, 'domain': cookie.domain,
+                'path': cookie.path, 'secure': cookie.secure, 'httpOnly': cookie.has_nonstandard_attr('HttpOnly'),
+                'sameSite': 'Lax', 'expires': cookie.expires if cookie.expires is not None else -1}
+                for cookie in cookie_jar if cookie.domain.lstrip('.') == 'www.lenxiq.online'])
+            page = context.new_page()
+            page.goto(APP + '/voice?mode=class', wait_until='domcontentloaded', timeout=45000)
+            page.evaluate("""() => {
+                const button = document.createElement('button');
+                button.textContent = 'Verify tutor audio';
+                Object.assign(button.style, {position:'fixed',top:'0',left:'0',zIndex:'99999'});
+                button.onclick = async () => {
+                    let audio, url;
+                    try {
+                        const response = await fetch('/api/live-class/speak', {method:'POST',headers:{'content-type':'application/json'},
+                            body:JSON.stringify({text:'Cells enlarge to increase organ function.',mode:'max_hours',voiceModel:'max_hours:male'})});
+                        if (!response.ok) throw new Error('Audio HTTP ' + response.status);
+                        const blob = await response.blob();
+                        if (!blob.size || !blob.type.startsWith('audio/')) throw new Error('No browser audio bytes');
+                        url = URL.createObjectURL(blob); audio = new Audio(url);
+                        await new Promise((resolve,reject) => {
+                            const timer = setTimeout(() => reject(new Error('Playback deadline exceeded')), 15000);
+                            audio.onerror = () => {clearTimeout(timer);reject(new Error('Browser media decode failed'));};
+                            audio.onplaying = () => setTimeout(() => {clearTimeout(timer);resolve();}, 200);
+                            audio.play().catch(error => {clearTimeout(timer);reject(error);});
+                        });
+                        if (!(audio.currentTime > 0) || !(audio.duration > 0)) throw new Error('Playback did not advance');
+                        window.audioValidation = {ok:true,bytes:blob.size,duration:audio.duration,advanced:audio.currentTime};
+                    } catch (error) {window.audioValidation = {ok:false,error:error.message};}
+                    finally {audio?.pause();if(url)URL.revokeObjectURL(url);button.remove();}
+                };
+                document.body.append(button);
+            }""")
+            page.get_by_role('button', name='Verify tutor audio', exact=True).click()
+            page.wait_for_function('window.audioValidation !== undefined', timeout=35000)
+            result = page.evaluate('window.audioValidation')
+            if not result.get('ok'):
+                raise RuntimeError('Chrome audio download/playback failed: ' + result.get('error', 'unknown'))
+            report['browserAudio'] = result
+        finally:
+            chrome.close()
+
+
 def main():
     global user_id, session_id
     email = 'lenxiq-direct-test-' + uuid.uuid4().hex + '@example.invalid'
@@ -140,6 +191,7 @@ def main():
     if not configuration.get('deepgramConfigured') or not configuration.get('groqConfigured'):
         raise RuntimeError('A direct tutor provider is not configured')
     report['checks'].append('AUTHENTICATED_DIRECT_PROVIDER_CONFIGURATION')
+    checked('CHROME_MOBILE_AUDIO_FETCH_BLOB_DECODE_AND_PLAYBACK', browser_audio)
     checked('COURSE_ENTRY_UPLOAD_INDEX_AND_FIRST_EXPLANATION', upload_course)
     conversation = request('/api/teaching/conversations', {'courseName': 'Anatomical Pathology', 'title': 'Disposable direct classroom verification', 'sessionType': 'live_class'})
     reservation = request('/api/live-class/session', {'courseName': 'Anatomical Pathology', 'syllabusId': syllabus_id, 'conversationId': conversation['conversation']['id']})

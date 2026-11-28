@@ -115,6 +115,11 @@ body:has([data-live-class="true"]) > main { min-height: 100dvh !important; }
   background: rgb(13 23 38 / 0.96); color: white; padding: 0.55rem 0.65rem;
   box-shadow: 0 12px 44px #0007; backdrop-filter: blur(16px);
 }
+.classroom-audio-notice {
+  position: absolute; left: 0.75rem; right: 0.75rem; z-index: 40;
+  bottom: calc(var(--class-dock-height, 160px) + 8px);
+  margin-inline: auto; max-width: 36rem; max-height: 25dvh; overflow-y: auto;
+}
 .classroom-dock [data-testid="hold-to-ask"] { order: -1; min-height: 3rem; }
 @media (min-width: 640px) {
  .classroom-dock { grid-template-columns: minmax(0,1fr) auto; bottom: max(1.25rem,env(safe-area-inset-bottom)); padding: 0.65rem 1rem; }
