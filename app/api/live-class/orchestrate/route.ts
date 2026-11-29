@@ -145,7 +145,7 @@ export async function POST(request:Request){
       return NextResponse.json({ok:true,state:current,packet:await packetFor(current,index)});
     }
     if(action==='prepare_next'){
-      if(Number(body.stateVersion)!==current.state_version)return NextResponse.json({error:'Stale lesson state'},{status:409});
+      if(direct&&Number(body.stateVersion)!==current.state_version)return NextResponse.json({error:'Stale lesson state'},{status:409});
       const id=current.nodes[current.cursor+1];
       if(id)await packetFor({...current,phase:'TEACHING_NODE',current_node_id:id,cursor:current.cursor+1});
       return NextResponse.json({ok:true,state:current});
