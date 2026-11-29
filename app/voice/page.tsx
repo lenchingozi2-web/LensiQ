@@ -106,6 +106,7 @@ function VoiceTutorContent() {
   const [selectedStructure, setSelectedStructure] = useState('');
   const [courseName, setCourseName] = useState(searchParams.get('course')?.trim() || 'Pharmacology');
   const rag = useHybridStudyRAG();
+  const courseSyllabusRef = useRef<string | null>(null);
   const clearRag=rag.clear;
   const validateRag=rag.validate;
   const [uploadedFileUrls, setUploadedFileUrls] = useState<string[]>([]);
@@ -1056,6 +1057,7 @@ function VoiceTutorContent() {
         if (!healthResponse.ok) throw new Error(health.error || 'Sign in to enter Live Class.');
         if (!health.deepgramConfigured || !health.groqConfigured) throw new Error('The live tutor voice or teaching provider is not configured.');
         let openingSyllabus = rag.ready ? rag.syllabusId : null;
+        const sourceMode = openingSyllabus && openingSyllabus !== courseSyllabusRef.current ? 'uploaded' : 'course';
         if (!openingSyllabus) {
           setStatus('Preparing a lesson from your selected course…');
           const response = await fetch('/api/rag/ingest-batch', { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1064,6 +1066,7 @@ function VoiceTutorContent() {
           if (!response.ok || typeof source.text !== 'string') throw new Error(source.error || 'The course lesson is unavailable.');
           openingSyllabus = await rag.uploadAndCompile([new File([source.text], courseName + ' course bank.txt', { type: 'text/plain' })]) || null;
           if (!openingSyllabus) throw new Error('The first explanation could not be prepared.');
+          courseSyllabusRef.current = openingSyllabus;
         }
         const conversation = await createConversation();
         const reservationResponse = await fetch(directApiUrl('/api/live-class/session'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ syllabusId: openingSyllabus, courseName, conversationId: conversation.id }), signal: AbortSignal.timeout(30_000) }).catch((failure: unknown) => { throw new Error('Session route: ' + (failure instanceof Error ? failure.message : 'network failure')); });
@@ -1075,7 +1078,7 @@ function VoiceTutorContent() {
         const deadline = typeof reservation.expiresAt === 'string' ? Date.parse(reservation.expiresAt) : NaN;
         sessionDeadlineAtRef.current = Number.isFinite(deadline) ? deadline : null;
         setConnected(true); setStudioOpen(true); setLiveStarted(false); setConnecting(false); setRuntimeState('INITIALIZING'); setStatus('LenxiQ is preparing your lesson…');
-        await directClass.start({ sessionId: reservation.sessionId, syllabusId: openingSyllabus });
+        await directClass.start({ sessionId: reservation.sessionId, syllabusId: openingSyllabus, sourceMode });
         startingRef.current = false;
         return;
       } catch (directError) {
@@ -1560,7 +1563,6 @@ function VoiceTutorContent() {
       setConnecting(false);
     }
   };
-
 
   const toggleTutorAudio = async () => {
     if (directTransport) {

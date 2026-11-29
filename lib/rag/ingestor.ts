@@ -42,6 +42,21 @@ function headingOf(line:string):string|null {
   return null;
 }
 
+/** Repair PDF line wrapping within one cited page; never merge bullets or page boundaries. */
+export function stitchWrappedFacts(facts:CitedAtomicFact[]):CitedAtomicFact[]{
+  const result:CitedAtomicFact[]=[];
+  for(const fact of facts){
+    const previous=result.at(-1), text=fact.text.trim();
+    const same=previous&&previous.documentId===fact.documentId&&previous.sourceFile===fact.sourceFile&&previous.pageNumber===fact.pageNumber;
+    const bullet=/^(?:[•●▪◦*]|[-–]\s|\d+[.)]\s)/.test(text);
+    const wrapped=same&&!bullet&&/^[a-z(]/.test(text)&&
+      (/[a-z]-$/.test(previous.text)||(previous.text.length>=70&&!/[.!?:;]$/.test(previous.text)));
+    if(wrapped)previous.text=previous.text.endsWith('-')?previous.text.slice(0,-1)+text:previous.text+' '+text;
+    else result.push({...fact,text});
+  }
+  return result;
+}
+
 export function parseDocumentSections(text: string, documentId: string, fileName: string, legacy=false): ParsedDocument {
   // Rebuilt lecture compilations declare their true unit boundaries in source
   // attribution lines. These are stronger evidence than inferred slide headings.
@@ -73,6 +88,7 @@ export function parseDocumentSections(text: string, documentId: string, fileName
       current.facts.push({text:cleaned,documentId,sourceFile:fileName,pageNumber:page});
     }
     if(current?.facts.length)sections.push(current);
+    for(const section of sections)section.facts=stitchWrappedFacts(section.facts);
     return {sections,characters:text.length,source:fileName};
   }
   const sections: ParsedSection[] = [];
@@ -113,6 +129,7 @@ export function parseDocumentSections(text: string, documentId: string, fileName
     if (line.trim()) facts.push({ text: line.trim(), documentId, sourceFile: fileName, pageNumber: page });
   }
   flush();
+  for(const section of sections)section.facts=stitchWrappedFacts(section.facts);
   return { sections, characters: text.length, source: fileName };
 }
 

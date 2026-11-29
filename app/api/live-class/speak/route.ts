@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { chunkMedicalSpeech } from '@/lib/voice/medical-speech';
+import { chunkMedicalSpeech, prosodicSpeech } from '@/lib/voice/medical-speech';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -30,11 +30,12 @@ export async function POST(request: Request) {
   const normalized = chunks.join(' ').trim();
   if (!normalized) return NextResponse.json({ error: 'Spoken text is required.' }, { status: 400 });
   if (normalized.length > 1800) return NextResponse.json({ error: 'This spoken passage is too long. Please send a shorter beat.' }, { status: 413 });
+  const spoken = prosodicSpeech(normalized);
   const key = process.env.DEEPGRAM_API_KEY?.trim();
   if (!key) { console.error('DEEPGRAM_API_KEY missing on server'); return NextResponse.json({ error: 'DEEPGRAM_API_KEY missing on server' }, { status: 503 }); }
   const response = await fetch(`https://api.deepgram.com/v1/speak?model=${encodeURIComponent(voice)}&encoding=mp3&bit_rate=32000`, {
     method: 'POST', headers: { Authorization: `Token ${key}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: normalized }), signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
+    body: JSON.stringify({ text: spoken }), signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
   });
   if (!response.ok) {
     const message = 'Deepgram HTTP ' + response.status + (response.status === 401 ? ': check the server API key' : response.status === 400 ? ': provider rejected the audio request' : response.status === 402 ? ': check account credits' : response.status === 429 ? ': rate limited' : ': synthesis failed');
@@ -72,7 +73,7 @@ export async function POST(request: Request) {
   // platform supplies its own transfer/compression headers for these bytes.
   const headers = new Headers({
     'content-type': 'audio/mpeg', 'cache-control': 'private, no-store',
-    'dg-char-count': String(normalized.length), 'x-classroom-audio': 'complete-mp3-v1',
+    'dg-char-count': String(spoken.length), 'x-classroom-audio': 'complete-mp3-v1',
   });
   const requestId = response.headers.get('dg-request-id');
   if (requestId) headers.set('dg-request-id', requestId);

@@ -198,7 +198,7 @@ def main():
     session_id = reservation['sessionId']
     def lesson(action, **values):
         return request('/api/live-class/orchestrate', {'action': action, 'sessionId': session_id, 'transport': 'direct-deepgram', **values})
-    boot = lesson('bootstrap', syllabusId=syllabus_id)
+    boot = lesson('bootstrap', syllabusId=syllabus_id, sourceMode='course')
     start = checked('DIRECT_BOOTSTRAP_AND_FIRST_PACKET', lambda: lesson('start', stateVersion=boot['state']['state_version']))
     packet = start.get('packet', {})
     cues = packet.get('visual_cues', [])
@@ -207,9 +207,13 @@ def main():
     checked('DEEPGRAM_MP3_DECODED', lambda: decoded_speech(cues[0]['spoken_text']))
     question = checked('RECORDED_QUESTION_TRANSCRIBED', transcribed_question)
     answer = checked('QUESTION_ANSWER_AND_WHITEBOARD_NOTES', lambda: request('/api/live-class/answer', {'sessionId': session_id, 'question': question}))
-    if len(answer.get('answer', '')) < 30 or not answer.get('notes'):
+    if len(answer.get('answer', '')) < 30 or not answer.get('notes') or not answer.get('resumeBridge') or answer.get('sourceMode') != 'course':
         raise RuntimeError('Question returned no explanation or board notes')
+    beyond = checked('NO_UPLOAD_COURSE_QUESTION_BEYOND_CURRENT_PASSAGE', lambda: request('/api/live-class/answer', {'sessionId': session_id, 'question': 'Why does chronic inflammation cause fibrosis, and how is this different from acute swelling?'}))
+    if beyond.get('sourceMode') != 'course' or len(beyond.get('answer','')) < 100:
+        raise RuntimeError('Course-only question was not answered in course mode')
     checked('ANSWER_MP3_DECODED', lambda: decoded_speech(answer['answer'][:800]))
+    checked('BOUNDED_DIRECT_LOOKAHEAD_WITHOUT_CURSOR_CHANGE', lambda: lesson('prepare_next', stateVersion=start['state']['state_version']))
     unchanged = lesson('state')['state']
     if any(unchanged[key] != start['state'][key] for key in ['cursor', 'current_node_id', 'state_version']):
         raise RuntimeError('Answer changed the lesson position')

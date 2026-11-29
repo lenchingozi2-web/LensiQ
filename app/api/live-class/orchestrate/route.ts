@@ -32,7 +32,7 @@ export async function POST(request:Request){
   const client=await createClient();
   const {data:{user}}=gateway?{data:{user:{id:gateway.user}}}:await client.auth.getUser();
   if(!user || (gateway&&gateway.session!==sessionId))return NextResponse.json({error:'Unauthorized'},{status:401});
-  if((action==='node_complete'||action==='interrupt_done'||action==='prepare_next'||action==='checkpoint'||action==='remember_question')&&!gateway)
+  if((action==='node_complete'||action==='interrupt_done'||(action==='prepare_next'&&body.transport!=='direct-deepgram')||action==='checkpoint'||action==='remember_question')&&!gateway)
     return NextResponse.json({error:'Only the verified tutor worker may acknowledge spoken delivery'},{status:403});
   const admin=createAdminClient();
   if(!admin)return NextResponse.json({error:'Lesson database unavailable'},{status:503});
@@ -79,6 +79,7 @@ export async function POST(request:Request){
       const inserted=await admin.from('live_class_lessons').insert({
         session_id:sessionId,syllabus_id:syllabusId,user_id:user.id,phase:prepared.phase,
         state_version:prepared.state_version,nodes_json:prepared.nodes,cursor:prepared.cursor,
+        session_memory_json:{source_mode:body.sourceMode==='course'?'course':'uploaded'},
       }).select('*').maybeSingle();
       if(inserted.error){
         // A replacement worker and the original dispatch can briefly overlap.
@@ -105,7 +106,9 @@ export async function POST(request:Request){
       const concept=data as ConceptRecord;
       if(direct){
         const question=segmentIndex===0&&state.cursor%3===1?await relatedBankQuestion(admin!,session?.course_name||'',concept.title):null;
-        const authored=await authorDirectTeachingSegment(sessionId,record.syllabus_id,state.state_version,concept,segmentIndex,{question,sessionBrief:{course:session?.course_name||'',current_concept:concept.title}});
+        const priorIds=state.nodes.slice(Math.max(0,state.cursor-8),state.cursor);
+        const prior=priorIds.length?await admin!.from('syllabus_concept_nodes').select('title').in('id',priorIds).eq('syllabus_id',record.syllabus_id).eq('user_id',user!.id):{data:[]};
+        const authored=await authorDirectTeachingSegment(sessionId,record.syllabus_id,state.state_version,concept,segmentIndex,{question,sessionBrief:{course:session?.course_name||'',current_concept:concept.title,already_taught:(prior.data||[]).map((n:{title:string})=>n.title),recent_questions:record.session_memory_json?.recent_questions||[],source_mode:record.session_memory_json?.source_mode||'uploaded'}});
         const spec=(concept.visual_spec_json||{}) as Record<string,unknown>;
         const segmentCache=(spec.authoredSegments||{}) as Record<string,unknown>;
         if(JSON.stringify(segmentCache[String(segmentIndex)])!==JSON.stringify(authored.cached)){
@@ -142,6 +145,7 @@ export async function POST(request:Request){
       return NextResponse.json({ok:true,state:current,packet:await packetFor(current,index)});
     }
     if(action==='prepare_next'){
+      if(Number(body.stateVersion)!==current.state_version)return NextResponse.json({error:'Stale lesson state'},{status:409});
       const id=current.nodes[current.cursor+1];
       if(id)await packetFor({...current,phase:'TEACHING_NODE',current_node_id:id,cursor:current.cursor+1});
       return NextResponse.json({ok:true,state:current});

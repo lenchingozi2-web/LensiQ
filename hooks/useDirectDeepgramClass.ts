@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TeachingPacket, VisualCue } from '@/lib/live-class/visual-protocol';
 import { DirectClassRuntime, type DirectAnswer, type DirectReply } from '@/lib/voice/direct-class-runtime';
 
-type AskPhase = 'idle' | 'holding' | 'listening' | 'processing' | 'empty';
+type AskPhase = 'idle' | 'holding' | 'listening' | 'processing' | 'answering' | 'empty';
 type Options = {
   sessionId: string | null; syllabusId: string | null; conversationId: string | null; courseName: string;
   pace?: number; muted?: boolean;
@@ -26,6 +26,8 @@ export function useDirectDeepgramClass(options: Options) {
   const [mode, setMode] = useState<'max_hours' | 'studio_clarity'>('max_hours');
   const modeRef = useRef(mode); modeRef.current = mode;
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const inflight = useRef(new Map<string,{signal:AbortSignal;promise:Promise<string>}>());
+  const questionContext = useRef<{conceptNodeId:string;spokenText:string}|null>(null);
   const cacheRef = useRef(new Map<string, string>()), offsets = useRef(new Map<string, number>());
   const requestAbort = useRef(new AbortController());
   const recorder = useRef<MediaRecorder | null>(null), microphone = useRef<MediaStream | null>(null);
@@ -33,11 +35,14 @@ export function useDirectDeepgramClass(options: Options) {
   const captureReady = useRef<Promise<void> | null>(null), captureStopped = useRef<Promise<void> | null>(null);
   const captured = useRef<Blob[]>([]), recordingTimer = useRef<ReturnType<typeof setTimeout> | null>(null), captureStarted = useRef(0);
 
-  const play = useCallback(async (text: string, passageKey: string, signal: AbortSignal) => {
+  const synthesize = useCallback(async (text: string, signal: AbortSignal):Promise<string> => {
     const voiceMode = modeRef.current, key = voiceMode + ':' + text;
     const combined = AbortSignal.any([signal, requestAbort.current.signal]); combined.throwIfAborted();
     let url = cacheRef.current.get(key);
+    const pending=inflight.current.get(key);
+    if(!url&&pending&&!pending.signal.aborted)return pending.promise;
     if (!url) {
+      const task=(async()=>{
       let response: Response;
       try { response = await fetch('/api/live-class/speak', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text, voiceModel: `${voiceMode}:male`, mode: voiceMode, sessionId: current.current.sessionId }),
@@ -61,8 +66,17 @@ export function useDirectDeepgramClass(options: Options) {
         const oldest = cacheRef.current.keys().next().value!;
         URL.revokeObjectURL(cacheRef.current.get(oldest)!); cacheRef.current.delete(oldest);
       }
+      return url!;
+      })();
+      inflight.current.set(key,{signal:combined,promise:task});
+      try{return await task;}finally{if(inflight.current.get(key)?.promise===task)inflight.current.delete(key);}
     }
     combined.throwIfAborted();
+    return url;
+  }, []);
+  const play = useCallback(async (text: string, passageKey: string, signal: AbortSignal, onStarted?:()=>void) => {
+    const combined=AbortSignal.any([signal,requestAbort.current.signal]);
+    const url=await synthesize(text,combined);combined.throwIfAborted();
     const audio = audioRef.current ?? new Audio(); audioRef.current = audio;
     audio.src = url; audio.preload = 'auto'; audio.muted = Boolean(current.current.muted);
     audio.playbackRate = current.current.pace ?? 0.98; audio.preservesPitch = true;
@@ -71,18 +85,19 @@ export function useDirectDeepgramClass(options: Options) {
         audio.removeEventListener('playing', began); audio.removeEventListener('loadedmetadata', seek); combined.removeEventListener('abort', abort); };
       const done = () => { cleanup(); offsets.current.delete(passageKey); setPlaying(false); resolve(); };
       const fail = () => { cleanup(); setPlaying(false); reject(new Error('Classroom audio could not play. Tap Resume to continue.')); };
-      const began = () => { setPlaying(true); current.current.onPlayback?.(); current.current.onStatus?.('LenxiQ is teaching…'); };
-      const seek = () => { const at = offsets.current.get(passageKey) ?? 0; if (at && at < audio.duration) audio.currentTime = at; };
+      const began = () => { setPlaying(true); current.current.onPlayback?.(); current.current.onStatus?.('LenxiQ is teaching…'); if(/:(?:answer|bridge):/.test(passageKey))setPhase('answering'); onStarted?.(); };
+      const seek = () => { const at = offsets.current.get(passageKey) ?? 0; if (at < audio.duration) audio.currentTime = at; };
       const abort = () => { cleanup(); offsets.current.set(passageKey, audio.currentTime || 0); audio.pause(); setPlaying(false); reject(new DOMException('Playback paused', 'AbortError')); };
       audio.addEventListener('ended', done); audio.addEventListener('error', fail); audio.addEventListener('playing', began);
       audio.addEventListener('loadedmetadata', seek); combined.addEventListener('abort', abort, { once: true });
       if (combined.aborted) { abort(); return; }
       void audio.play().catch(error => { cleanup(); setPlaying(false); reject(new Error('Tap Resume to enable tutor audio. ' + (error instanceof Error ? error.message : ''))); });
     });
-  }, []);
+  }, [synthesize]);
   const runtime = useRef<DirectClassRuntime | null>(null);
   if (!runtime.current) runtime.current = new DirectClassRuntime({
     request: body => jsonRequest('/api/live-class/orchestrate', { ...body, transport: 'direct-deepgram' }, requestAbort.current.signal) as Promise<DirectReply>, play,
+    prepareAhead:true, prefetch:async(text,signal)=>{await synthesize(text,signal);}, restartPassage:key=>offsets.current.delete(key),
     onVisual: (...args) => current.current.onVisual(...args), onTranscript: (...args) => current.current.onTranscript(...args),
     onStatus: status => current.current.onStatus?.(status), onError: error => current.current.onError?.(error), onComplete: () => current.current.onComplete?.(),
   });
@@ -98,13 +113,13 @@ export function useDirectDeepgramClass(options: Options) {
       void audio.play().then(() => audio.pause()).catch(() => undefined).finally(() => URL.revokeObjectURL(url));
     }
   }, []);
-  const start = useCallback(async (ids: { sessionId: string; syllabusId: string }) => {
+  const start = useCallback(async (ids: { sessionId: string; syllabusId: string; sourceMode?:'course'|'uploaded' }) => {
     requestAbort.current.abort(); requestAbort.current = new AbortController(); offsets.current.clear();
-    await runtime.current!.start(ids.sessionId, ids.syllabusId);
+    await runtime.current!.start(ids.sessionId, ids.syllabusId, ids.sourceMode);
   }, []);
   const retry = useCallback(async () => {
     if (runtime.current!.packet) { if (audioRef.current) void audioRef.current.play().catch(() => undefined); runtime.current!.resume(); }
-    else if (runtime.current!.sessionId && runtime.current!.syllabusId) await runtime.current!.start(runtime.current!.sessionId, runtime.current!.syllabusId);
+    else if (runtime.current!.sessionId && runtime.current!.syllabusId) await runtime.current!.start(runtime.current!.sessionId, runtime.current!.syllabusId, runtime.current!.sourceMode);
     else throw new Error('Enter a class before resuming.');
   }, []);
   const releaseMicrophone = useCallback(() => {
@@ -115,14 +130,16 @@ export function useDirectDeepgramClass(options: Options) {
     if (pressed) {
       if (held.current || questionBusy.current || !runtime.current!.packet) return;
       held.current = true; cancelled.current = false; captured.current = [];
+      const packet=runtime.current!.packet!, cue=packet.visual_cues[Math.min(runtime.current!.position.cue,packet.visual_cues.length-1)];
+      questionContext.current={conceptNodeId:packet.concept_node_id,spokenText:cue.spoken_text.slice(0,1200)};
       runtime.current!.interrupt(); setPhase('holding'); current.current.onStatus?.('Listening — speak, then release.');
       captureReady.current = (async () => {
         if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record questions.');
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
         microphone.current = stream;
         if (!held.current) { releaseMicrophone(); return; }
         const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type));
-        const capture = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined); recorder.current = capture;
+        const capture = new MediaRecorder(stream, { ...(mime?{mimeType:mime}:{}), audioBitsPerSecond:24000 }); recorder.current = capture;
         capture.ondataavailable = event => { if (event.data.size) captured.current.push(event.data); };
         captureStopped.current = new Promise<void>(resolve => capture.addEventListener('stop', () => resolve(), { once: true }));
         captureStarted.current = Date.now(); capture.start(250); setPhase('listening');
@@ -143,12 +160,13 @@ export function useDirectDeepgramClass(options: Options) {
       const audio = new Blob(captured.current, { type: capture.mimeType || 'audio/webm' });
       if (!audio.size || audio.size > 4 * 1024 * 1024) throw new Error('Record a question under 60 seconds.');
       const form = new FormData(); form.set('audio', audio, capture.mimeType.includes('mp4') ? 'question.mp4' : 'question.webm');
+      form.set('courseName',current.current.courseName); form.set('concept',runtime.current!.packet?.title||'');
       current.current.onStatus?.('Transcribing your question…');
       const response = await fetch('/api/live-class/transcribe', { method: 'POST', body: form, signal: AbortSignal.any([requestAbort.current.signal, AbortSignal.timeout(35_000)]) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.transcript) throw new Error(result.error || 'No clear question was heard.');
       await runtime.current!.answer(String(result.transcript), () => jsonRequest('/api/live-class/answer', {
-        sessionId: runtime.current!.sessionId, question: result.transcript,
+        sessionId: runtime.current!.sessionId, question: result.transcript, ...questionContext.current,
       }, requestAbort.current.signal) as Promise<DirectAnswer>);
     } catch (error) {
       if (!requestAbort.current.signal.aborted) { current.current.onStatus?.((error instanceof Error ? error.message : 'Question unavailable.') + ' Your lesson will continue.'); runtime.current!.continueLesson(); }
@@ -157,9 +175,10 @@ export function useDirectDeepgramClass(options: Options) {
   const askText = useCallback(async (question: string) => {
     if (held.current || questionBusy.current || !runtime.current!.packet) return;
     questionBusy.current = true; setPhase('processing');
+    const packet=runtime.current!.packet!, cue=packet.visual_cues[Math.min(runtime.current!.position.cue,packet.visual_cues.length-1)];
     try {
       await runtime.current!.answer(question.slice(0, 900), () => jsonRequest('/api/live-class/answer', {
-        sessionId: runtime.current!.sessionId, question: question.slice(0, 900),
+        sessionId: runtime.current!.sessionId, question: question.slice(0, 900), conceptNodeId:packet.concept_node_id, spokenText:cue.spoken_text.slice(0,1200),
       }, requestAbort.current.signal) as Promise<DirectAnswer>);
     } catch (error) { if (!requestAbort.current.signal.aborted) current.current.onStatus?.(error instanceof Error ? error.message : 'Question unavailable.'); }
     finally { questionBusy.current = false; setPhase('idle'); }

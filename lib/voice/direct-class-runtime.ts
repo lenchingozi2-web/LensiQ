@@ -3,10 +3,13 @@ import { parseTeachingPacket, type TeachingPacket, type VisualCue } from '../liv
 
 export type DirectLessonState = { state_version: number; phase: string; cursor: number; current_node_id: string | null };
 export type DirectReply = { ok: boolean; state: DirectLessonState; packet?: TeachingPacket | null; waiting?: boolean };
-export type DirectAnswer = { answer: string; notes: string[]; citations: VisualCue['citations'] };
+export type DirectAnswer = { answer: string; notes: string[]; citations: VisualCue['citations']; resumeBridge?: string; sourceMode?: 'course' | 'uploaded' };
 type Dependencies = {
   request: (body: Record<string, unknown>) => Promise<DirectReply>;
-  play: (text: string, key: string, signal: AbortSignal) => Promise<void>;
+  play: (text: string, key: string, signal: AbortSignal, onStarted?: () => void) => Promise<void>;
+  prefetch?: (text:string,signal:AbortSignal) => Promise<void>;
+  restartPassage?: (key:string) => void;
+  prepareAhead?: boolean;
   onVisual: (cue: VisualCue, index: number, packet: TeachingPacket) => void;
   onTranscript: (role: 'user' | 'assistant', text: string) => void;
   onState?: (state: DirectLessonState) => void;
@@ -29,6 +32,9 @@ export class DirectClassRuntime {
   private audio: AbortController | null = null;
   private lifecycle = 0;
   private answerSequence = 0;
+  private preparedFor: TeachingPacket | null = null;
+  private preparedReply: Promise<DirectReply | null> | null = null;
+  sourceMode: 'course' | 'uploaded' = 'uploaded';
   private deps: Dependencies;
   constructor(deps: Dependencies) { this.deps = deps; }
 
@@ -40,14 +46,14 @@ export class DirectClassRuntime {
     this.packet = parseTeachingPacket(packet);
     this.position = { cue: 0, chunk: 0 };
   }
-  async start(sessionId: string, syllabusId: string) {
+  async start(sessionId: string, syllabusId: string, sourceMode:'course'|'uploaded'='uploaded') {
     this.stop();
     await this.idle();
     const generation = this.lifecycle;
-    this.sessionId = sessionId; this.syllabusId = syllabusId;
+    this.sessionId = sessionId; this.syllabusId = syllabusId; this.sourceMode = sourceMode; this.preparedFor = null; this.preparedReply = null;
     this.stopped = false; this.paused = false; this.interrupted = false;
     this.packet = null; this.position = { cue: 0, chunk: 0 };
-    const boot = await this.deps.request({ action: 'bootstrap', sessionId, syllabusId });
+    const boot = await this.deps.request({ action: 'bootstrap', sessionId, syllabusId, sourceMode });
     if (generation !== this.lifecycle) return;
     this.record(boot);
     const opened = await this.deps.request(boot.state.phase === 'TEACHING_NODE'
@@ -74,6 +80,28 @@ export class DirectClassRuntime {
       this.drive();
     });
   }
+  private prepareFollowing(packet:TeachingPacket) {
+    if (!this.deps.prepareAhead || this.preparedFor === packet || !this.state || !this.canTeach()) return;
+    this.preparedFor = packet;
+    const index=(packet.segment_index??0)+1, segment=index<(packet.segment_count??1);
+    this.preparedReply=this.deps.request({action:segment?'segment':'prepare_next',
+      ...(segment?{segmentIndex:index}:{}),sessionId:this.sessionId,stateVersion:this.state.state_version})
+      .then(reply=>segment?reply:null).catch(()=>null);
+  }
+  private passageKey(packet:TeachingPacket,cue:number,chunk:number) {
+    return [this.sessionId,packet.concept_node_id,packet.segment_index??0,cue,chunk].join(':');
+  }
+  private warmAudio(text:string|undefined,signal:AbortSignal) {
+    if(text&&this.deps.prefetch)void this.deps.prefetch(text,signal).catch(()=>undefined);
+  }
+  private async thinkingPause(ms:number) {
+    const controller=new AbortController();this.audio=controller;
+    await new Promise<void>((resolve,reject)=>{
+      const abort=()=>{clearTimeout(timer);reject(new DOMException('Paused','AbortError'));};
+      const timer=setTimeout(()=>{controller.signal.removeEventListener('abort',abort);resolve();},ms);
+      controller.signal.addEventListener('abort',abort,{once:true});
+    });
+  }
   private async deliver(generation: number) {
     while (this.canTeach() && generation === this.lifecycle && this.packet) {
       const packet = this.packet;
@@ -83,19 +111,24 @@ export class DirectClassRuntime {
         const chunks = chunkMedicalSpeech(cue.spoken_text);
         while (this.position.chunk < chunks.length && this.canTeach()) {
           const controller = new AbortController(); this.audio = controller;
-          const key = [this.sessionId, packet.concept_node_id, packet.segment_index ?? 0, index, this.position.chunk].join(':');
-          await this.deps.play(chunks[this.position.chunk], key, controller.signal);
+          const key = this.passageKey(packet,index,this.position.chunk);
+          const following=chunks[this.position.chunk+1]??chunkMedicalSpeech(packet.visual_cues[index+1]?.spoken_text||'')[0];
+          await this.deps.play(chunks[this.position.chunk], key, controller.signal,()=>{
+            this.warmAudio(following,controller.signal);this.prepareFollowing(packet);
+          });
           if (generation !== this.lifecycle || controller.signal.aborted) return;
           this.position.chunk += 1;
         }
         if (!this.canTeach()) return;
         this.deps.onTranscript('assistant', cue.spoken_text);
         this.position = { cue: index + 1, chunk: 0 };
+        if(cue.reflection_pause_ms)await this.thinkingPause(cue.reflection_pause_ms);
       }
       if (!this.canTeach() || !this.state) return;
       this.deps.onStatus?.('Preparing the next explanation…');
       const index = (packet.segment_index ?? 0) + 1;
-      const reply = await this.deps.request({
+      const prepared=this.preparedFor===packet?await this.preparedReply:null;
+      const reply = prepared??await this.deps.request({
         action: index < (packet.segment_count ?? 1) ? 'segment' : 'next',
         ...(index < (packet.segment_count ?? 1) ? { segmentIndex: index } : {}),
         sessionId: this.sessionId, stateVersion: this.state.state_version,
@@ -127,7 +160,8 @@ export class DirectClassRuntime {
     else if (reply.state.phase === 'COMPLETED') { this.packet = null; this.deps.onComplete?.(); }
   }
   async answer(question: string, answerer: () => Promise<DirectAnswer>) {
-    this.interrupt(); await this.idle();
+    this.interrupt();
+    // An answer must not wait behind an in-flight preparation of the next lesson.
     const generation = this.lifecycle, packet = this.packet;
     if (this.stopped || !packet) return;
     this.deps.onTranscript('user', question);
@@ -137,17 +171,27 @@ export class DirectClassRuntime {
       if (generation !== this.lifecycle) return;
       const cue: VisualCue = { id: 'answer-' + ++this.answerSequence, mode: 'whiteboard_scratchpad',
         title: question, spoken_text: result.answer, steps: result.notes, citations: result.citations };
-      this.deps.onVisual(cue, this.position.cue, packet);
-      for (const [index, text] of chunkMedicalSpeech(result.answer).entries()) {
+      const answerChunks=chunkMedicalSpeech(result.answer);
+      for (const [index, text] of answerChunks.entries()) {
         const controller = new AbortController(); this.audio = controller;
-        await this.deps.play(text, `${this.sessionId}:answer:${this.answerSequence}:${index}`, controller.signal);
+        await this.deps.play(text, `${this.sessionId}:answer:${this.answerSequence}:${index}`, controller.signal,()=>{
+          if(index===0)this.deps.onVisual(cue,this.position.cue,packet);
+          this.warmAudio(answerChunks[index+1]??result.resumeBridge,controller.signal);
+        });
         if (generation !== this.lifecycle || controller.signal.aborted) return;
       }
       this.deps.onTranscript('assistant', result.answer);
+      if(result.resumeBridge&&!this.paused){
+        const controller=new AbortController();this.audio=controller;
+        await this.deps.play(result.resumeBridge,`${this.sessionId}:bridge:${this.answerSequence}`,controller.signal);
+        this.deps.onTranscript('assistant',result.resumeBridge);
+      }
+      if(this.packet)this.deps.restartPassage?.(this.passageKey(this.packet,this.position.cue,this.position.chunk));
     } finally {
       if (generation === this.lifecycle && !this.stopped) {
-        const index = Math.min(this.position.cue, packet.visual_cues.length - 1);
-        this.deps.onVisual(packet.visual_cues[index], index, packet);
+        const restored=this.packet??packet;
+        const index = Math.min(this.position.cue, restored.visual_cues.length - 1);
+        this.deps.onVisual(restored.visual_cues[index], index, restored);
         this.continueLesson();
       }
     }

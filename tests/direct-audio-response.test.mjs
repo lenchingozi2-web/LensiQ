@@ -4,19 +4,19 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
-import { chunkMedicalSpeech } from '../lib/voice/medical-speech.ts';
+import { chunkMedicalSpeech, prosodicSpeech } from '../lib/voice/medical-speech.ts';
 
 const originalFetch = globalThis.fetch;
 const source = (await readFile(new URL('../app/api/live-class/speak/route.ts', import.meta.url), 'utf8')).replace(/^import .*\n/gm, '');
 async function loadRoute(t, fetcher, authenticated = true) {
   const key = '__audio' + Math.random().toString(36).slice(2);
-  globalThis[key] = { NextResponse: Response, chunkMedicalSpeech,
+  globalThis[key] = { NextResponse: Response, chunkMedicalSpeech, prosodicSpeech,
     createClient: async () => ({ auth: { getUser: async () => ({ data: { user: authenticated ? { id: 'test-user' } : null } }) } }) };
   const previous = process.env.DEEPGRAM_API_KEY;
   process.env.DEEPGRAM_API_KEY = 'synthetic-test-key';
   t.after(() => { if (previous === undefined) delete process.env.DEEPGRAM_API_KEY; else process.env.DEEPGRAM_API_KEY = previous; });
   t.mock.method(globalThis, 'fetch', fetcher);
-  const loaded = await import('data:text/javascript;base64,' + Buffer.from(`const {NextResponse,chunkMedicalSpeech,createClient}=globalThis['${key}'];\n` + stripTypeScriptTypes(source)).toString('base64'));
+  const loaded = await import('data:text/javascript;base64,' + Buffer.from(`const {NextResponse,chunkMedicalSpeech,prosodicSpeech,createClient}=globalThis['${key}'];\n` + stripTypeScriptTypes(source)).toString('base64'));
   delete globalThis[key];
   return () => loaded.POST(new Request('https://classroom.example/api/live-class/speak', { method: 'POST', body: JSON.stringify({ text: 'Cells enlarge to increase organ function.', mode: 'max_hours', voiceModel: 'max_hours:male' }) }));
 }

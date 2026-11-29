@@ -6,7 +6,19 @@ export function ClassroomViewport({active,className,children}:{active:boolean;cl
  useEffect(()=>{
    if(!active)return;
    const viewport=window.visualViewport;
-   const update=()=>{if(root.current){root.current.style.height=(viewport?.height||window.innerHeight)+'px';root.current.style.top=(viewport?.offsetTop||0)+'px';}};
+   let correctedWidth=0,layoutFactor=1;
+   const update=()=>{const element=root.current;if(!element)return;
+     // Some Android desktop-site modes retain a 980px layout on a 360px screen.
+     // Correct that initial layout without interfering with subsequent pinch zoom.
+     const touch=window.matchMedia('(pointer: coarse)').matches;
+     const phone=touch&&screen.width<=600;
+     if(correctedWidth!==window.innerWidth){layoutFactor=phone&&window.innerWidth>screen.width*1.35&&(viewport?.scale??1)<=1.1?window.innerWidth/screen.width:1;correctedWidth=window.innerWidth;}
+     const factor=layoutFactor;
+     element.dataset.phone=phone?'true':'false';
+     element.style.zoom=String(factor);element.style.width=window.innerWidth/factor+'px';
+     element.style.height=(viewport?.height||window.innerHeight)/factor+'px';element.style.top=(viewport?.offsetTop||0)/factor+'px';
+     element.style.setProperty('--class-layout-scale',String(factor));
+   };
    update();viewport?.addEventListener('resize',update);viewport?.addEventListener('scroll',update);window.addEventListener('resize',update);
    return()=>{viewport?.removeEventListener('resize',update);viewport?.removeEventListener('scroll',update);window.removeEventListener('resize',update);};
  },[active]);
@@ -17,7 +29,7 @@ export function ClassroomDock({children}:{children:ReactNode}){
  useEffect(()=>{
    const element=dock.current,root=element?.closest<HTMLElement>('[data-live-class]');
    if(!element||!root)return;
-   const update=()=>root.style.setProperty('--class-dock-height',(element.getBoundingClientRect().height+40)+'px');
+   const update=()=>root.style.setProperty('--class-dock-height',(element.getBoundingClientRect().height/Number(getComputedStyle(root).getPropertyValue('--class-layout-scale')||1)+40)+'px');
    const observer=new ResizeObserver(update);observer.observe(element);update();return()=>observer.disconnect();
  },[]);
  return <section ref={dock} aria-label="Live Class controls" className="classroom-dock">{children}</section>;
