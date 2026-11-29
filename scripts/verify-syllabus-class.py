@@ -1,6 +1,6 @@
-"""Real production classroom smoke test using only the saved parser extraction.
-Copies it to a disposable owner-scoped syllabus; never re-uploads the medical PDF
-or changes the original learner's files. Uses the authenticated /voice pathways.
+"""Real production classroom smoke test using a bundled medical extraction.
+Creates a disposable owner-scoped syllabus without accessing learner files.
+Uses the authenticated /voice pathways and verifies all temporary data is purged.
 """
 import asyncio
 import http.cookiejar
@@ -26,8 +26,6 @@ DB = "https://hixvbcrrklyajhkyliay.supabase.co"
 BUCKET = "study-documents"
 PROTOCOL = "lensiq-syllabus-v2"
 PARSER_VERSION = 2
-SOURCE_DOCUMENT_ID = "bef16e4e-afc8-4e46-abd8-80cc4f74a05d"
-SOURCE_SYLLABUS_ID = "3c2f9cbd-73da-4277-81e2-486f7d060b93"
 
 
 class Fixture:
@@ -85,15 +83,13 @@ class Fixture:
             offset += page_size
 
     async def setup(self):
-        source = await self.http("/rest/v1/study_documents?select=id,syllabus_id,original_name&id=eq." +
-                                 SOURCE_DOCUMENT_ID + "&limit=1", service=True)
-        if len(source) != 1 or source[0]["syllabus_id"] != SOURCE_SYLLABUS_ID or source[0]["original_name"] != "AnathPathNotes.pdf":
-            raise RuntimeError("Expected cached medical-note source was not found in the in-scope project")
-        cached = await self.http("/rest/v1/study_document_extractions?select=parser_version,extraction_json&document_id=eq." +
-                                 SOURCE_DOCUMENT_ID + "&syllabus_id=eq." + SOURCE_SYLLABUS_ID + "&limit=1", service=True)
-        extraction = cached[0].get("extraction_json", {}).get("text", "") if cached else ""
-        if len(cached) != 1 or cached[0].get("parser_version") != PARSER_VERSION or len(extraction) < 500_000:
-            raise RuntimeError("The saved current-version medical-note extraction is unavailable or incomplete")
+        # Disposable fixtures must not depend on a learner retaining ephemeral notes.
+        chapters = json.loads((Path(__file__).resolve().parents[1] / "tests/fixtures/live-class-lessons.json").read_text())
+        extraction = "\n\n".join("# " + chapter["title"] + " — Teaching point " + str(index + 1) + "\n" + paragraph
+            for chapter in chapters for index, paragraph in enumerate(chapter["sections"]))
+        self.source_name = "classroom-fixture.pdf"
+        self.report["sourceMode"] = "bundled-disposable-extraction"
+        self.report["sourceCharacters"] = len(extraction)
         email = "lenxiq-syllabus-check-" + uuid.uuid4().hex + "@example.invalid"
         password = secrets.token_urlsafe(40)
         user = await self.http("/auth/v1/admin/users", {
@@ -123,7 +119,7 @@ class Fixture:
         }, service=True, headers={"Prefer": "return=representation"})
         await self.http("/rest/v1/study_documents", {
             "id": self.document, "syllabus_id": self.syllabus, "user_id": self.user,
-            "original_name": "AnathPathNotes.pdf", "storage_path": self.marker_path,
+            "original_name": self.source_name, "storage_path": self.marker_path,
             "reserved_size_bytes": len(marker), "actual_size_bytes": len(marker), "status": "uploaded",
         }, service=True, headers={"Prefer": "return=representation"})
         await self.http("/storage/v1/object/" + BUCKET + "/" + self.marker_path,
@@ -330,7 +326,7 @@ class Fixture:
                 raise RuntimeError("The medical interruption question was not transcribed accurately")
             scratch = await self.wait(lambda e: e.get("type") == "SCRATCHPAD_EVIDENCE" and bool(e.get("question")), timeout=25, after=transcript["_received_at"])
             citations = scratch.get("citations") or []
-            if not citations or "anathpathnotes" not in json.dumps(citations).lower():
+            if not citations or self.source_name.lower() not in json.dumps(citations).lower():
                 raise RuntimeError("The interruption answer did not cite the cached medical notes")
             scratch_stage = await self.wait(lambda e: e.get("type") == "SYNC_VISUAL_STAGE" and
                 e.get("cue", {}).get("mode") == "whiteboard_scratchpad", timeout=10, after=transcript["_received_at"])
@@ -400,11 +396,8 @@ class Fixture:
                 lesson = await self.http("/rest/v1/live_class_lessons?select=phase,visual_stack_json,nodes_json,delivered_checkpoint_json&session_id=eq." + self.session + "&user_id=eq." + self.user + "&limit=1", service=True)
                 if not lesson or lesson[0]["phase"] != "COMPLETED" or lesson[0]["visual_stack_json"] != [] or lesson[0]["nodes_json"] != [] or lesson[0]["delivered_checkpoint_json"] is not None:
                     raise RuntimeError("Saved lesson checkpoint or visual state remains after purge")
-                source = await self.http("/rest/v1/study_document_extractions?select=document_id&document_id=eq." + SOURCE_DOCUMENT_ID + "&syllabus_id=eq." + SOURCE_SYLLABUS_ID + "&limit=1", service=True)
-                if len(source) != 1:
-                    raise RuntimeError("Original cached medical extraction was changed during temporary cleanup")
                 self.report["checks"].append("TEMP_RAW_EXTRACTION_CHUNKS_AND_CHECKPOINTS_PURGED")
-                print("PASS copied extraction, temporary raw marker, chunks, concept nodes and saved lesson state purged; original cache retained", flush=True)
+                print("PASS copied extraction, temporary raw marker, chunks, concept nodes and saved lesson state purged", flush=True)
             except Exception:
                 failed = True
         if self.user:
