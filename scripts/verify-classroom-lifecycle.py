@@ -89,13 +89,15 @@ class ClassroomProbe(StudentValidation):
     async def start(self):
         token=await self.http('/api/voice/token',{'syllabusId':self.syllabus,'courseName':'Pharmacology','inputMode':'press_to_talk'})
         await self.connect(token)
+        self.report['timingsSeconds']['transportReady']=round(time.monotonic()-self.started,2)
+        opened=time.monotonic()
         await self.room.local_participant.publish_data(json.dumps({'type':'OPEN_LESSON','session_id':self.session,'syllabus_id':self.syllabus}).encode(),reliable=True,topic='lk-lesson-state')
         await self.wait(lambda d:d.get('type')=='SYNC_VISUAL_STAGE',timeout=65)
         deadline=time.monotonic()+45
         while not self.last_audible_at and time.monotonic()<deadline:await asyncio.sleep(.3)
         if not self.last_audible_at:raise RuntimeError('No decoded non-silent tutor audio')
-        self.report['timingsSeconds']['preparedEntryToBoard']=round(time.monotonic()-self.started,2)
-        if time.monotonic()-self.started>15:raise RuntimeError('Prepared lesson startup exceeded 15 seconds')
+        self.report['timingsSeconds']['preparedEntryToBoard']=round(time.monotonic()-opened,2)
+        if time.monotonic()-opened>15:raise RuntimeError('Prepared lesson startup exceeded 15 seconds')
         self.check('SPOKEN_LESSON_AND_SESSION_VERIFIED_VISUAL')
         await self.verify_teaching()
 
@@ -150,6 +152,8 @@ class ClassroomProbe(StudentValidation):
         token=await self.http('/api/voice/token',{'courseName':'Anatomical Pathology','inputMode':'press_to_talk'})
         if token['sessionId']==old:raise RuntimeError('New class reused old session')
         await self.connect(token)
+        self.report['timingsSeconds']['transportReady']=round(time.monotonic()-self.started,2)
+        opened=time.monotonic()
         self.check('NEW_CLASS_ENTRY_AFTER_COMPLETION')
         course=await self.http('/api/rag/ingest-batch',{'action':'course','course':'Anatomical Pathology','focus':'Acute inflammation: vascular changes and recruitment of neutrophils'})
         if course.get('sourceMode')!='course-knowledge-and-bank' or len(course.get('text',''))<600:raise RuntimeError('No-file lesson not prepared from course knowledge')

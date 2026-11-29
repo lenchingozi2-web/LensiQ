@@ -82,7 +82,12 @@ jobs:
           "$RUNNER_TEMP/worker-tests/bin/python" -m unittest discover -s worker/lensiq-voice-tutor -p 'test_*.py' -v
       - name: Validate candidate voice before replacing the running worker
         timeout-minutes: 2
-        run: '"$RUNNER_TEMP/worker-tests/bin/python" scripts/verify-voice-candidate.py'
+        run: |
+          if ! command -v espeak-ng >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq espeak-ng
+          fi
+          "$RUNNER_TEMP/worker-tests/bin/python" scripts/verify-voice-candidate.py
       - name: Deploy existing agent with rolling health checks
         uses: livekit/deploy-action@v2.12.2
         env:
