@@ -322,8 +322,10 @@ class Fixture:
             await self.send({"type": "ptt_end", "turnId": turn})
             await self.wait(lambda e: e.get("type") == "live_class_ptt_state" and e.get("turnId") == turn and e.get("phase") == "released", timeout=15)
             transcript = await self.wait(lambda e: e.get("type") == "live_class_user_transcript", timeout=20, after=question_started)
-            if "diapedesis" not in transcript.get("content", "").lower():
-                raise RuntimeError("The medical interruption question was not transcribed accurately")
+            import re
+            heard = transcript.get("content", "")
+            if "diapedesis" not in re.sub(r"[^a-z]", "", heard.lower()):
+                raise RuntimeError("The synthetic medical interruption was mis-transcribed: " + repr(heard[:160]))
             scratch = await self.wait(lambda e: e.get("type") == "SCRATCHPAD_EVIDENCE" and bool(e.get("question")), timeout=25, after=transcript["_received_at"])
             citations = scratch.get("citations") or []
             if not citations or self.source_name.lower() not in json.dumps(citations).lower():

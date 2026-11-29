@@ -559,7 +559,8 @@ def build_stt():
         from livekit.plugins import deepgram
         return deepgram.STT(model="nova-3", language="en-US", api_key=os.environ["DEEPGRAM_API_KEY"],
                             interim_results=True, endpointing_ms=80, punctuate=True, smart_format=True)
-    return groq.STT(model="whisper-large-v3-turbo", language="en", api_key=os.getenv("GROQ_API_KEY"))
+    return groq.STT(model="whisper-large-v3-turbo", language="en", api_key=os.getenv("GROQ_API_KEY"),
+                    prompt="Medical classroom vocabulary: diapedesis, leukocytes, neutrophils, endothelial cells, inflammation, hypertrophy, hyperplasia, apoptosis, necrosis, pharmacokinetics, pharmacodynamics, acetylcholine, cholinergic receptors, glomerular filtration.")
 
 
 def build_tts(pace: float = 0.94, *, http_session=None):

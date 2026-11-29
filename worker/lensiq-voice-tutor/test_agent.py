@@ -6,6 +6,16 @@ from unittest.mock import AsyncMock, Mock, patch
 from agent import SyllabusVoiceTutor, play_opening_greeting
 
 class WorkerTests(IsolatedAsyncioTestCase):
+    def test_medical_transcription_context_uses_the_pinned_groq_interface(self):
+        import inspect
+        import agent
+        self.assertIn("prompt", inspect.signature(agent.groq.STT).parameters)
+        with patch.dict('os.environ', {"GROQ_API_KEY":"fixture"}, clear=True), patch.object(agent.groq, 'STT') as recognizer:
+            agent.build_stt()
+        self.assertEqual(recognizer.call_args.kwargs['model'], 'whisper-large-v3-turbo')
+        self.assertIn('diapedesis', recognizer.call_args.kwargs['prompt'])
+        self.assertIn('pharmacokinetics', recognizer.call_args.kwargs['prompt'])
+
     async def test_opening_greeting_keeps_the_worker_alive_until_playout(self):
         wait_for_playout = AsyncMock()
         session = SimpleNamespace(say=Mock(return_value=SimpleNamespace(wait_for_playout=wait_for_playout)))
