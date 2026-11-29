@@ -49,7 +49,7 @@ async function setup(t,{permission}={}){
   t.after(()=>hook.stop());
   return{hook,requests,states,audio,captures,stream,getStopped:()=>stopped};
 }
-test('holding records until release, sends one question, and resumes the suspended audio offset',async t=>{
+test('holding records until release, sends one question, and resumes at a complete passage boundary',async t=>{
   const f=await setup(t);const first=f.audio[0];first.currentTime=4;
   await f.hook.hold(true);await tick();assert.equal(f.captures[0].state,'recording');
   assert.equal(f.requests.filter(r=>r.path.endsWith('/transcribe')).length,0);
@@ -58,7 +58,7 @@ test('holding records until release, sends one question, and resumes the suspend
   assert.equal(f.captures[0].state,'inactive');assert.equal(f.requests.filter(r=>r.path.endsWith('/transcribe')).length,1);
   assert.equal(f.requests.filter(r=>r.path.endsWith('/answer')).length,1);
   first.dispatchEvent(new Event('ended'));await released;await tick();
-  first.dispatchEvent(new Event('loadedmetadata'));assert.equal(first.currentTime,4);
+  first.dispatchEvent(new Event('loadedmetadata'));assert.equal(first.currentTime,0);
   assert.equal(f.getStopped(),1);assert.equal(first.playbackRate,0.94);assert.ok(f.states.includes('listening'));assert.ok(f.states.includes('processing'));
 });
 test('pointer cancellation discards recorded audio and does not transcribe',async t=>{

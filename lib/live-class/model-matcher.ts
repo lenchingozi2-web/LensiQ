@@ -22,7 +22,7 @@ export function matchCuratedClassVisual(heading:string,content=''):MatchedClassV
   for(const [pattern,target] of aliases)if(pattern.test(heading)&&heading.toLowerCase()!==target)return matchCuratedClassVisual(target);
   const title=heading.toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   const titleWords=tokens(title);
-  for(const {phrase,preset} of presets)if(title.includes(phrase))return{mode:'physiology_sim',structure_id:preset,title:heading};
+
   let best:{score:number;visual:MatchedClassVisual}|null=null;
   for(const asset of LIVE_CLASS_MODEL_CATALOG){
     for(const topic of asset.topics){
@@ -49,11 +49,31 @@ export function matchCuratedClassVisual(heading:string,content=''):MatchedClassV
       }};
     }
   }
+  if(!best){
+    const known:Array<[RegExp,string]>=[
+      [/\b(?:competitive antagonism|agonists?|antagonists?|receptor occupancy)\b/i,'receptorOccupancy'],
+      [/\b(?:cholinergic|acetylcholine|neuromuscular junction)\b/i,'cholinergicSynapse'],
+      [/\b(?:coagulative necrosis|necrotic cell|membrane disruption)\b/i,'coagulativeNecrosis'],
+      [/\b(?:apoptosis|apoptotic bodies)\b/i,'apoptosis'],
+    ];
+    for(const [pattern,key] of known)if(pattern.test(heading)){
+      const asset=LIVE_CLASS_MODEL_CATALOG.find(asset=>asset.key===key);
+      if(asset)return{mode:'anatomy_3d',asset_url:asset.modelUrl,title:asset.title,source:asset.source};
+    }
+  }
   if(!best&&content){
     for(const [pattern,target] of aliases)if(pattern.test(content))return matchCuratedClassVisual(target);
-    for(const {phrase,preset} of presets)if(content.toLowerCase().includes(phrase))return{mode:'physiology_sim',structure_id:preset,title:heading};
+
     // Exact, substantive catalogue phrases only; do not use generic words like cell.
     for(const asset of LIVE_CLASS_MODEL_CATALOG)for(const term of asset.topics)if(String(term).split(/\s+/).length>=2&&content.toLowerCase().includes(String(term).toLowerCase()))return{mode:'anatomy_3d',asset_url:asset.modelUrl,title:asset.title,source:asset.source};
   }
-  return best?.visual??null;
+  if(!best&&content){
+    const distinctive=/^(?:apoptosis|atherosclerosis|steatosis|granuloma|diapedesis|thrombosis|embolism|cirrhosis|opsonisation|endospore|biofilm|myeloblast|megaloblastic)$/i;
+    for(const asset of LIVE_CLASS_MODEL_CATALOG)for(const topic of asset.topics)
+      if(distinctive.test(String(topic))&&new RegExp('\\b'+String(topic)+'\\b','i').test(content))
+        return{mode:'anatomy_3d',asset_url:asset.modelUrl,title:asset.title,source:asset.source};
+  }
+  if(best)return best.visual;
+  for(const {phrase,preset} of presets)if(title.includes(phrase)||content.toLowerCase().includes(phrase))return{mode:'physiology_sim',structure_id:preset,title:heading};
+  return null;
 }

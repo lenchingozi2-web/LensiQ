@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {stripTypeScriptTypes} from 'node:module';
+import {medicalSpeech,prosodicSpeech,speechSentences,chunkMedicalSpeech} from '../lib/voice/medical-speech.ts';
+import {parseTeachingPacket} from '../lib/live-class/visual-protocol.ts';
+async function load(path,deps={}){
+ const source=(await readFile(new URL(path,import.meta.url),'utf8')).replace(/^import .*\n/gm,'');
+ const key='__refine'+Math.random().toString(36).slice(2);globalThis[key]=deps;
+ const result=await import('data:text/javascript;base64,'+Buffer.from(`const {${Object.keys(deps).join(',')}}=globalThis['${key}'];\n`+stripTypeScriptTypes(source)).toString('base64'));delete globalThis[key];return result;
+}
+test('speech pauses preserve decimal doses, abbreviations, question marks and deliberate ellipses',()=>{
+ const text='Dr. Ngozi explains 1.5 mg. Why? Cells adapt... Then they recover.';
+ assert.deepEqual(speechSentences(text),['Dr. Ngozi explains 1.5 mg.','Why?','Cells adapt...','Then they recover.']);
+ const spoken=prosodicSpeech(text);assert.match(spoken,/1\.5 milligrams\. \.\.\. Why\? \.\.\. Cells adapt\.\.\. Then/);
+ assert.doesNotMatch(spoken,/\.\.\. \.\.\./);assert.match(medicalSpeech('Wait… then continue.'),/Wait\.\.\./);
+ const sentence='A single causal sentence '+ 'with a coherent mechanism '.repeat(25)+'ends here.';
+ assert.deepEqual(chunkMedicalSpeech(sentence),[sentence]);
+});
+test('wrapped PDF sentences join only within the same cited page and retain independent bullets',async()=>{
+ const {stitchWrappedFacts}=await load('../lib/rag/ingestor.ts');
+ const fact=text=>({text,documentId:'d',sourceFile:'Lecture.pdf',pageNumber:3});
+ const source=[fact('Endothelial gaps allow protein-rich fluid to escape from the circulation into'),fact('the surrounding tissue, producing inflammatory oedema.'),fact('• Independent bullet'),{...fact('another page must remain separate'),pageNumber:4}];
+ const output=stitchWrappedFacts(source);assert.equal(output.length,3);assert.match(output[0].text,/into the surrounding/);assert.equal(source[0].text.endsWith('into'),true);assert.equal(output[0].pageNumber,3);
+});
+test('verified relevant 3D models take priority over competing simulation presets',async()=>{
+ const assets=await load('../lib/voice/live-class-visuals.ts');
+ const catalog=(await load('../lib/voice/live-class-model-catalog.ts',assets)).LIVE_CLASS_MODEL_CATALOG;
+ const {matchCuratedClassVisual}=await load('../lib/live-class/model-matcher.ts',{LIVE_CLASS_MODEL_CATALOG:catalog,LIVE_CLASS_MOLECULE_CATALOG:[]});
+ assert.equal(matchCuratedClassVisual('Competitive antagonism').mode,'anatomy_3d');
+ const model=matchCuratedClassVisual('Programmed cell death','Caspases drive apoptosis and form apoptotic bodies.');
+ assert.equal(model.mode,'anatomy_3d');assert.ok(catalog.some(asset=>asset.modelUrl===model.asset_url));
+ assert.equal(matchCuratedClassVisual('A completely unrelated concept'),null);
+});
+test('course-only questions use medical knowledge while uploaded classes retain evidence grounding and ownership',async()=>{
+ for(const mode of ['course','uploaded']){
+  const sid='11111111-1111-4111-8111-111111111111', audible='22222222-2222-4222-8222-222222222222';
+  const predicates=[],post=[];let prompt,input;
+  const rows={live_class_sessions:{id:sid,course_name:'Pathology',status:'active'},live_class_lessons:{syllabus_id:'syllabus',current_node_id:'next-node',state_version:2,session_memory_json:{source_mode:mode}},syllabus_concept_nodes:{title:'Cell death',consolidated_notes:'Loss of membrane integrity.',source_citations_json:[]}};
+  const admin={from(table){const q={select:()=>q,eq:(k,v)=>{predicates.push([table,k,v]);return q;},maybeSingle:async()=>({data:rows[table]}),update:()=>q,then:resolve=>Promise.resolve({data:null}).then(resolve)};return q;}};
+  const client={auth:{getUser:async()=>({data:{user:{id:'owner'}}})},rpc:async()=>({data:[]})};
+  const {POST}=await load('../app/api/live-class/answer/route.ts',{createClient:async()=>client,createAdminClient:()=>admin,classGatewayAllowed:async()=>true,after:fn=>post.push(fn),generateTeachingJson:async(p,i)=>{prompt=p;input=i;return{answer:'Membrane failure allows intracellular enzymes to escape, so tissue injury can be detected in blood.',notes:['Membrane disruption releases cellular enzymes into blood, linking tissue injury to a measurable laboratory marker.'],resume_bridge:'With that membrane distinction clear, let us connect it to cell death.'};}});
+  const response=await POST(new Request('https://class.test/answer',{method:'POST',body:JSON.stringify({sessionId:sid,conceptNodeId:audible,spokenText:'We were discussing membrane injury.',question:'Why does fibrosis occur?'})}));
+  assert.equal(response.status,200);const answer=await response.json();assert.equal(answer.sourceMode,mode);assert.ok(answer.resumeBridge);assert.equal(post.length,1);
+  assert.equal(input.audible_passage,'We were discussing membrane injury.');assert.ok(predicates.some(([table,k,v])=>table==='syllabus_concept_nodes'&&k==='id'&&v===audible));assert.ok(predicates.some(([table,k,v])=>table==='syllabus_concept_nodes'&&k==='user_id'&&v==='owner'));
+  assert.match(prompt,mode==='course'?/WITHOUT uploaded material/:/Ground answers in supplied lecture evidence/);
+ }
+});
+test('questions begin immediately while next-concept preparation is still pending',async()=>{
+ const {DirectClassRuntime}=await load('../lib/voice/direct-class-runtime.ts',{chunkMedicalSpeech,parseTeachingPacket});
+ const id='11111111-1111-4111-8111-111111111111';
+ const packet={type:'TEACHING_PACKET',session_id:id,syllabus_id:id,concept_node_id:id,state_version:2,title:'Inflammation',visual_cues:[{id:'cue',mode:'whiteboard',title:'Inflammation',spoken_text:'Inflammation changes local vessels.',steps:['Vessels become more permeable.'],citations:[]}]};
+ let next,finishAudio,answerStarted=false;const nextGate=new Promise(r=>next=r),state={state_version:2,cursor:0,phase:'TEACHING_NODE',current_node_id:id};
+ const runtime=new DirectClassRuntime({request:async b=>b.action==='bootstrap'?{state:{...state,phase:'READY'}}:b.action==='start'?{state,packet}:await nextGate,
+ play:async(_text,key,signal,onStarted)=>{onStarted?.();if(key.includes(':answer:')){answerStarted=true;return;}await new Promise((resolve,reject)=>{finishAudio=resolve;signal.addEventListener('abort',()=>reject(new DOMException('Interrupted','AbortError')),{once:true});});},onVisual:()=>{},onTranscript:()=>{}});
+ await runtime.start(id,id);finishAudio();await new Promise(r=>setImmediate(r));
+ const answer=runtime.answer('Why?',async()=>({answer:'Because inflammatory mediators create endothelial gaps.',notes:[],citations:[]}));
+ await new Promise(r=>setImmediate(r));assert.equal(answerStarted,true);await answer;
+ runtime.stop();next({state:{...state,phase:'COMPLETED'}});await runtime.idle();
+});
