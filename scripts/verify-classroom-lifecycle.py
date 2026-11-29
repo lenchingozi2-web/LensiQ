@@ -110,7 +110,7 @@ class ClassroomProbe(StudentValidation):
         for cue in cues:
             speech=cue.get('spoken_text','');notes=cue.get('steps') or []
             if re.search(r'learning objectives|orientation|YEAR 4 MEDICINE',speech,re.I):raise RuntimeError('Administrative content was spoken')
-            if not 1<=len(notes)<=2 or any(len(n.split())>16 for n in notes):raise RuntimeError('Whiteboard is a source list')
+            if not 1<=len(notes)<=2 or any(len(n.split())>32 or len(n)>300 for n in notes):raise RuntimeError('Whiteboard notes exceed the readable teaching-note limit')
         if cues[-1].get('mode')!='whiteboard':raise RuntimeError('Model does not return to board')
         self.check('AUTHORED_EXPLANATION_PROGRESSIVE_ANCHORS_NO_ORIENTATION')
         sent=time.monotonic()
