@@ -8,5 +8,5 @@ export function progressiveAnchors(previous:string[],next:string[]):string[]{
    if(/^recap\s*:/i.test(note)&&tokens.every(t=>result.some(old=>words(old).includes(t))))continue;
    result.push(note);
  }
- return result.slice(-5);
+ return result.slice(-32);
 }

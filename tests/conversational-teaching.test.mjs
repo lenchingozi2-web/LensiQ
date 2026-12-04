@@ -205,3 +205,20 @@ test('provider access errors stay in diagnostics and preserve retry guidance',as
   return true;
  });
 });
+
+test('the screenshot outline labels are rejected and meaningful causal notes survive',()=>{
+ for(const label of ['Mechanisms of resistance','Mechanisms: alkylation vs. antimetabolism','Clinical application of specific agents','Key take-away for MBBS pharmacology']){
+   const raw=structuredClone(lesson);raw.beats[0].notes=[label];
+   assert.throws(()=>validateAuthoredLesson(raw,record),/Board notes must explain/);
+ }
+ const raw=structuredClone(lesson);
+ raw.beats[0].notes=['Reduced renal clearance means less medicine is removed per unit time, so repeated doses can accumulate and increase the risk of toxicity.'];
+ assert.deepEqual(validateAuthoredLesson(raw,record).beats[0].notes,raw.beats[0].notes);
+});
+test('old short-note lesson caches are regenerated rather than reused',async()=>{
+ const packet=await authorTeachingPacket(...ids.slice(0,2),2,record,{env:{GEMINI_API_KEY:'fixture'},fetcher:async()=>new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(lesson)}]}}]}))});
+ const authored=cachedLesson(packet,record);authored.revision=6;
+ let calls=0;
+ await authorTeachingPacket(...ids.slice(0,2),3,{...record,visual_spec_json:{authored}},{env:{GEMINI_API_KEY:'fixture'},fetcher:async()=>{calls++;return new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(lesson)}]}}]}));}});
+ assert.equal(calls,1);
+});

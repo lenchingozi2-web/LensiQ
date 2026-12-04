@@ -131,10 +131,10 @@ body:has([data-live-class="true"]) > main { min-height: 100dvh !important; }
 /* Keep the reading surface near the lesson header, including desktop-site phones. */
 [data-live-class="true"] { transform:translateZ(0); }
 .classroom-board { padding-top:clamp(7rem, 17dvh, 11rem); }
-[data-live-class][data-phone="true"] .classroom-board { padding:8.5rem 1rem calc(var(--class-dock-height, 180px) + 24px); }
+[data-live-class][data-phone="true"] .classroom-board { padding:9rem 1rem calc(var(--class-dock-height, 180px) + 24px); }
 [data-live-class][data-phone="true"] .classroom-board-card { padding:1.3rem; border-radius:1.4rem; }
 [data-live-class][data-phone="true"] .classroom-board-title { font-size:1.75rem; line-height:1.2; overflow-wrap:anywhere; }
 [data-live-class][data-phone="true"] .board-anchor { font-size:1.125rem; line-height:1.65; padding:.9rem; }
-@media (max-height:500px) { .classroom-board { padding-top:6rem; } }
+@media (max-height:500px) { .classroom-board { padding-top:8rem; } }
 [data-live-class][data-phone="true"] .classroom-dock { grid-template-columns:minmax(0,1fr); padding:.55rem .65rem; }
 [data-live-class][data-phone="true"] .classroom-dock [data-testid="hold-to-ask"] { order:-1; flex-basis:100%; }
