@@ -24,6 +24,9 @@ export function useDirectDeepgramClass(options: Options) {
   const [playing, setPlaying] = useState(false), [phase, setPhase] = useState<AskPhase>('idle');
   const [characterCount, setCharacterCount] = useState(0);
   const [mode, setMode] = useState<'max_hours' | 'studio_clarity'>('max_hours');
+  const [draft,setDraft]=useState<string|null>(null);
+  const turn=useRef(0);
+  const answering=useRef(false);
   const modeRef = useRef(mode); modeRef.current = mode;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const inflight = useRef(new Map<string,{signal:AbortSignal;promise:Promise<string>}>());
@@ -31,6 +34,7 @@ export function useDirectDeepgramClass(options: Options) {
   const cacheRef = useRef(new Map<string, string>()), offsets = useRef(new Map<string, number>());
   const requestAbort = useRef(new AbortController());
   const recorder = useRef<MediaRecorder | null>(null), microphone = useRef<MediaStream | null>(null);
+  const audibleAnswer=useRef('');
   const held = useRef(false), questionBusy = useRef(false), cancelled = useRef(false);
   const captureReady = useRef<Promise<void> | null>(null), captureStopped = useRef<Promise<void> | null>(null);
   const captured = useRef<Blob[]>([]), recordingTimer = useRef<ReturnType<typeof setTimeout> | null>(null), captureStarted = useRef(0);
@@ -45,7 +49,7 @@ export function useDirectDeepgramClass(options: Options) {
       const task=(async()=>{
       let response: Response;
       try { response = await fetch('/api/live-class/speak', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, voiceModel: `${voiceMode}:male`, mode: voiceMode, sessionId: current.current.sessionId }),
+        body: JSON.stringify({ text, voiceModel: `${voiceMode}:female`, mode: voiceMode, sessionId: current.current.sessionId }),
         signal: AbortSignal.any([combined, AbortSignal.timeout(35_000)]) });
       } catch (error) {
         if (combined.aborted) throw error;
@@ -85,7 +89,7 @@ export function useDirectDeepgramClass(options: Options) {
         audio.removeEventListener('playing', began); audio.removeEventListener('loadedmetadata', seek); combined.removeEventListener('abort', abort); };
       const done = () => { cleanup(); offsets.current.delete(passageKey); setPlaying(false); resolve(); };
       const fail = () => { cleanup(); setPlaying(false); reject(new Error('Classroom audio could not play. Tap Resume to continue.')); };
-      const began = () => { setPlaying(true); current.current.onPlayback?.(); current.current.onStatus?.('LenxiQ is teaching…'); if(/:(?:answer|bridge):/.test(passageKey))setPhase('answering'); onStarted?.(); };
+      const began = () => { setPlaying(true); current.current.onPlayback?.(); current.current.onStatus?.('LenxiQ is teaching…'); if(/:(?:answer|bridge):/.test(passageKey)){answering.current=true;audibleAnswer.current=text;setPhase('answering');} onStarted?.(); };
       const seek = () => { const at = offsets.current.get(passageKey) ?? 0; if (at < audio.duration) audio.currentTime = at; };
       const abort = () => { cleanup(); offsets.current.set(passageKey, audio.currentTime || 0); audio.pause(); setPlaying(false); reject(new DOMException('Playback paused', 'AbortError')); };
       audio.addEventListener('ended', done); audio.addEventListener('error', fail); audio.addEventListener('playing', began);
@@ -128,10 +132,12 @@ export function useDirectDeepgramClass(options: Options) {
   }, []);
   const hold = useCallback(async function captureQuestion(pressed: boolean, cancel = false) {
     if (pressed) {
-      if (held.current || questionBusy.current || !runtime.current!.packet) return;
+      if (held.current || (questionBusy.current && !answering.current) || !runtime.current!.packet) return;
+      const clarification = answering.current ? audibleAnswer.current : '';
+      turn.current++; answering.current=false; questionBusy.current=false; setDraft(null);
       held.current = true; cancelled.current = false; captured.current = [];
       const packet=runtime.current!.packet!, cue=packet.visual_cues[Math.min(runtime.current!.position.cue,packet.visual_cues.length-1)];
-      questionContext.current={conceptNodeId:packet.concept_node_id,spokenText:cue.spoken_text.slice(0,1200)};
+      questionContext.current={conceptNodeId:packet.concept_node_id,spokenText:(clarification || cue.spoken_text).slice(0,1200)};
       runtime.current!.interrupt(); setPhase('holding'); current.current.onStatus?.('Listening — speak, then release.');
       captureReady.current = (async () => {
         if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('This browser cannot record questions.');
@@ -165,26 +171,24 @@ export function useDirectDeepgramClass(options: Options) {
       const response = await fetch('/api/live-class/transcribe', { method: 'POST', body: form, signal: AbortSignal.any([requestAbort.current.signal, AbortSignal.timeout(35_000)]) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok || !result.transcript) throw new Error(result.error || 'No clear question was heard.');
-      await runtime.current!.answer(String(result.transcript), () => jsonRequest('/api/live-class/answer', {
-        sessionId: runtime.current!.sessionId, question: result.transcript, ...questionContext.current,
-      }, requestAbort.current.signal) as Promise<DirectAnswer>);
+      setDraft(String(result.transcript));
     } catch (error) {
       if (!requestAbort.current.signal.aborted) { current.current.onStatus?.((error instanceof Error ? error.message : 'Question unavailable.') + ' Your lesson will continue.'); runtime.current!.continueLesson(); }
     } finally { questionBusy.current = false; releaseMicrophone(); setPhase('idle'); }
   }, [releaseMicrophone]);
-  const askText = useCallback(async (question: string) => {
+  const askText = useCallback(async (question: string, fromRecording=false) => {
     if (held.current || questionBusy.current || !runtime.current!.packet) return;
-    questionBusy.current = true; setPhase('processing');
+    const activeTurn=++turn.current; setDraft(null); questionBusy.current = true; setPhase('processing');
     const packet=runtime.current!.packet!, cue=packet.visual_cues[Math.min(runtime.current!.position.cue,packet.visual_cues.length-1)];
     try {
       await runtime.current!.answer(question.slice(0, 900), () => jsonRequest('/api/live-class/answer', {
-        sessionId: runtime.current!.sessionId, question: question.slice(0, 900), conceptNodeId:packet.concept_node_id, spokenText:cue.spoken_text.slice(0,1200),
+        sessionId: runtime.current!.sessionId, question: question.slice(0, 900), ...(fromRecording && questionContext.current ? questionContext.current : {conceptNodeId:packet.concept_node_id, spokenText:cue.spoken_text.slice(0,1200)}),
       }, requestAbort.current.signal) as Promise<DirectAnswer>);
-    } catch (error) { if (!requestAbort.current.signal.aborted) current.current.onStatus?.(error instanceof Error ? error.message : 'Question unavailable.'); }
-    finally { questionBusy.current = false; setPhase('idle'); }
+    } catch (error) { if (turn.current===activeTurn && !requestAbort.current.signal.aborted) current.current.onStatus?.(error instanceof Error ? error.message : 'Question unavailable.'); }
+    finally { if(turn.current===activeTurn){answering.current=false;questionBusy.current = false; setPhase('idle');} }
   }, []);
   const stop = useCallback(() => {
-    held.current = false; cancelled.current = true; requestAbort.current.abort(); runtime.current!.stop();
+    turn.current++; answering.current=false; setDraft(null); held.current = false; cancelled.current = true; requestAbort.current.abort(); runtime.current!.stop();
     if (recorder.current?.state === 'recording') recorder.current.stop(); releaseMicrophone();
     audioRef.current?.pause(); setPlaying(false); setPhase('idle');
     cacheRef.current.forEach(url => URL.revokeObjectURL(url)); cacheRef.current.clear(); offsets.current.clear();
@@ -195,7 +199,7 @@ export function useDirectDeepgramClass(options: Options) {
     window.addEventListener('blur', cancel); document.addEventListener('visibilitychange', hidden);
     return () => { window.removeEventListener('blur', cancel); document.removeEventListener('visibilitychange', hidden); stop(); };
   }, [hold, stop]);
-  return { audioRef, playing, questioning: phase !== 'idle', phase, characterCount, mode, setMode, unlock, start, retry, hold, askText, stop,
+  return { draft,setDraft,discardDraft:()=>{setDraft(null);runtime.current!.continueLesson();},audioRef, playing, questioning: phase !== 'idle', phase, characterCount, mode, setMode, unlock, start, retry, hold, askText, stop,
     pause: () => runtime.current!.pause(), resume: () => runtime.current!.resume(),
     navigate: (action: 'jump' | 'next', id?: string) => runtime.current!.navigate(action, id) };
 }

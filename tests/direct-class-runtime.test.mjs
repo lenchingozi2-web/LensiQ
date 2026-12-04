@@ -87,3 +87,9 @@ test('answer voice finishes before its contextual bridge and the interrupted pas
  await tick();assert.match(f.audio.at(-1).key,/:answer:/);f.finish();await tick();assert.match(f.audio.at(-1).key,/:bridge:/);f.finish();await answer;await tick();assert.equal(f.audio.at(-1).key,f.audio[0].key);
  f.runtime.stop();await f.runtime.idle();
 });
+test('a fresh interruption cancels an answer without resuming over the microphone',async()=>{
+ const f=fixture();await f.runtime.start(ids[0],ids[1]);f.runtime.interrupt();await f.runtime.idle();
+ const answer=f.runtime.answer('Explain again?',async()=>({answer:'A clarification.',notes:['Clarification'],citations:[]}));
+ await tick();f.runtime.interrupt();await assert.rejects(answer,/Paused/);await tick();
+ assert.ok(f.audio.at(-1).signal.aborted);assert.equal(f.audio.length,2);f.runtime.stop();
+});

@@ -108,13 +108,14 @@ export class DirectClassRuntime {
       const packet = this.packet;
       while (this.position.cue < packet.visual_cues.length && this.canTeach()) {
         const index = this.position.cue, cue = packet.visual_cues[index];
-        this.deps.onVisual(cue, index, packet);
+        let shown = false;
         const chunks = chunkMedicalSpeech(cue.spoken_text);
         while (this.position.chunk < chunks.length && this.canTeach()) {
           const controller = new AbortController(); this.audio = controller;
           const key = this.passageKey(packet,index,this.position.chunk);
           const following=chunks[this.position.chunk+1]??chunkMedicalSpeech(packet.visual_cues[index+1]?.spoken_text||'')[0];
           await this.deps.play(chunks[this.position.chunk], key, controller.signal,()=>{
+            if (!shown) { this.deps.onVisual(cue,index,packet); shown=true; }
             this.warmAudio(following,controller.signal);this.prepareFollowing(packet);
           });
           if (generation !== this.lifecycle || controller.signal.aborted) return;
@@ -149,7 +150,7 @@ export class DirectClassRuntime {
   }
   pause() { this.paused = true; this.audio?.abort(); this.deps.onStatus?.('Lesson paused.'); }
   resume() { this.paused = false; this.deps.onStatus?.('Continuing your lesson…'); this.drive(); }
-  interrupt() { this.interrupted = true; this.audio?.abort(); }
+  interrupt() { this.answerSequence++; this.interrupted = true; this.audio?.abort(); }
   continueLesson() { this.interrupted = false; this.drive(); }
   async idle() { await this.loop; }
   async navigate(action: 'jump' | 'next', conceptNodeId?: string) {
@@ -165,14 +166,14 @@ export class DirectClassRuntime {
   async answer(question: string, answerer: () => Promise<DirectAnswer>) {
     this.interrupt();
     // An answer must not wait behind an in-flight preparation of the next lesson.
-    const generation = this.lifecycle, packet = this.packet;
+    const turn=this.answerSequence, generation = this.lifecycle, packet = this.packet;
     if (this.stopped || !packet) return;
     this.deps.onTranscript('user', question);
     this.deps.onStatus?.('Preparing your answer…');
     try {
       const result = await answerer();
-      if (generation !== this.lifecycle) return;
-      const cue: VisualCue = { id: 'answer-' + ++this.answerSequence, mode: 'whiteboard_scratchpad',
+      if (generation !== this.lifecycle || turn!==this.answerSequence) return;
+      const cue: VisualCue = { id: 'answer-' + turn, mode: 'whiteboard_scratchpad',
         title: question, spoken_text: result.answer, steps: result.notes, citations: result.citations };
       const answerChunks=chunkMedicalSpeech(result.answer);
       for (const [index, text] of answerChunks.entries()) {
@@ -191,7 +192,7 @@ export class DirectClassRuntime {
       }
       if(this.packet)this.deps.restartPassage?.(this.passageKey(this.packet,this.position.cue,this.position.chunk));
     } finally {
-      if (generation === this.lifecycle && !this.stopped) {
+      if (generation === this.lifecycle && turn===this.answerSequence && !this.stopped) {
         const restored=this.packet??packet;
         const index = Math.min(this.position.cue, restored.visual_cues.length - 1);
         this.deps.onVisual(restored.visual_cues[index], index, restored);

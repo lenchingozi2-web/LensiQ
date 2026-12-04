@@ -19,6 +19,10 @@ export function medicalSpeech(input: string): string {
   text = text.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`]/g, '');
   text = text.replace(/^\s*(?:#{1,6}|[•●▪◦]|[-*]\s+|\d{1,3}[.)]\s+)/gm, '');
   text = text.replace(/[•●▪◦·]+/g, ', ').replace(/…|\.{2,}/g, '...').replace(/\s+/g, ' ').trim();
+  for (const [term, spoken] of Object.entries(ABBREVIATIONS)) {
+    const pair = new RegExp(spoken + '\\s*\\(\\s*' + term + '\\s*\\)|\\b' + term + '\\s*\\(\\s*' + spoken + '\\s*\\)', 'gi');
+    text = text.replace(pair, spoken);
+  }
   for (const [term, spoken] of Object.entries(ABBREVIATIONS)) text = text.replace(new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g'), spoken);
   for (const [unit, spoken] of [['mL/min', 'millilitres per minute'], ['mmHg', 'millimetres of mercury'], ['mcg', 'micrograms'], ['µg', 'micrograms'], ['μg', 'micrograms'], ['mg', 'milligrams'], ['mL', 'millilitres']] as const) {
     text = text.replace(new RegExp(`(?<=\\d)\\s*${unit.replace('/', '\\/')}(?=\\b)`, 'g'), ` ${spoken}`);

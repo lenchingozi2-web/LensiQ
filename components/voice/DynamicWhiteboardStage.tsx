@@ -49,13 +49,13 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
       </p>
       {cueCount>1&&cue.mode!=='whiteboard_scratchpad'&&<p className="mt-2 text-xs tabular-nums text-white/50" aria-label="Teaching progression">Teaching point {cueIndex+1} of {cueCount}</p>}
       <h2 className="classroom-board-title mt-3 text-2xl font-black leading-tight sm:text-4xl">{cue.title}</h2>
-      <p className="mt-3 text-sm leading-6 text-white/70">{cue.mode==='whiteboard_scratchpad'?'Answer to your question':'Current explanation'}</p>
+      <p className="mt-3 text-sm leading-6 text-white/70">{cue.mode==='whiteboard_scratchpad'?'Answer to your question':'Key notes'}</p>
       <div className="mt-5 space-y-3" aria-live="polite">
         {cue.comparison_table&&<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{cue.comparison_table.columns.map((c,i)=><th key={i} className="p-2 text-amber-200">{c}</th>)}</tr></thead><tbody>{cue.comparison_table.rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} className="border-t border-white/10 p-2">{v}</td>)}</tr>)}</tbody></table></div>}
         {Boolean(cue.mechanism_flow_arrows?.length)&&<p className="rounded-xl bg-sky-400/10 p-3 text-sky-100">{cue.mechanism_flow_arrows?.join(' → ')}</p>}
         {!(cue.comparison_table||cue.mechanism_flow_arrows?.length)&&cue.steps.map((step,index)=>
-          <button type="button" key={index+'-'+step.slice(0,30)} onClick={()=>original.onConceptSelect?.(step,index)} className={'board-anchor block w-full rounded-r-xl border-l-2 px-4 py-3 text-left text-lg leading-8 transition hover:bg-white/10 sm:text-xl '+(cue.steps.includes(step)?'border-amber-300 bg-amber-300/[.07] text-white':'border-white/15 bg-white/[.02] text-white/85')} aria-current={cue.steps.includes(step)?'step':undefined} aria-label={'Ask about '+step}>
-            {step}
+          <button type="button" key={index+'-'+step.slice(0,30)} onClick={()=>original.onConceptSelect?.(step,index)} className={'board-anchor block w-full rounded-r-xl border-l-2 px-4 py-3 text-left text-base leading-7 transition hover:bg-white/10 sm:text-xl '+(cue.steps.includes(step)?'border-amber-300 bg-amber-300/[.07] text-white':'border-white/15 bg-white/[.02] text-white/85')} aria-current={cue.steps.includes(step)?'step':undefined} aria-label={'Ask about '+step}>
+            <span className="flex gap-3"><span aria-hidden="true" className="shrink-0 text-amber-300">{/^\s*\d+[.)]\s/.test(step)?index+1+'.':'•'}</span><span>{step.replace(/^\s*(?:[-•]|\d+[.)])\s+/, '')}</span></span>
           </button>)}
         {(cue.mode==='whiteboard_scratchpad'?cue.steps:steps).length===0&&<p className="text-sm text-white/60">{cue.mode==='whiteboard_scratchpad'?'Listening to your question…':'The tutor is preparing this visual checkpoint.'}</p>}
       </div>

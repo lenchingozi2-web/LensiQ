@@ -56,8 +56,11 @@ test('holding records until release, sends one question, and resumes at a comple
   const actualNow=Date.now;t.mock.method(Date,'now',()=>actualNow()+500);
   const released=f.hook.hold(false);await tick();await tick();
   assert.equal(f.captures[0].state,'inactive');assert.equal(f.requests.filter(r=>r.path.endsWith('/transcribe')).length,1);
-  assert.equal(f.requests.filter(r=>r.path.endsWith('/answer')).length,1);
-  first.dispatchEvent(new Event('ended'));await released;await tick();
+  assert.equal(f.requests.filter(r=>r.path.endsWith('/answer')).length,0);
+  assert.ok(f.states.includes('Why does swelling occur?'));
+  const confirmed=f.hook.askText('Which vessels leak?');await tick();await tick();
+  assert.equal(f.requests.find(r=>r.path.endsWith('/answer')).body.question,'Which vessels leak?');
+  first.dispatchEvent(new Event('ended'));await released;await confirmed;await tick();
   first.dispatchEvent(new Event('loadedmetadata'));assert.equal(first.currentTime,0);
   assert.equal(f.getStopped(),1);assert.equal(first.playbackRate,0.94);assert.ok(f.states.includes('listening'));assert.ok(f.states.includes('processing'));
 });
