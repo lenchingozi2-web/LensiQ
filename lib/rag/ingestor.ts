@@ -62,6 +62,36 @@ export function parseDocumentSections(text: string, documentId: string, fileName
   // attribution lines. These are stronger evidence than inferred slide headings.
   const sourceMarker=/^Source\s*:\s*(.+?)\s*\|\s*\d+\s+(?:lecture\s+)?pages?\s+reviewed\s*$/i;
   const rawLines=text.replace(/\r\n?/g,'\n').split('\n');
+  // Numbered textbook chapters are stronger boundaries than individual table cells.
+  const chapterPattern = /^(\d{1,2})\s*\|\s*([^|\t]{4,140})$/;
+  if (!legacy && rawLines.some(line => /^contents$/i.test(line.trim())) &&
+      rawLines.filter(line => chapterPattern.test(line.trim())).length >= 2) {
+    const sections: ParsedSection[] = [];
+    let chapter = '', page: number | null = null, current: ParsedSection | null = null;
+    let expected = 1;
+    for (const line of rawLines) {
+      const value = line.trim();
+      const boundary = value.match(/^\[Page (\d+)\]$/);
+      if (boundary) { page = Number(boundary[1]); continue; }
+      const heading = value.match(chapterPattern);
+      if (heading && Number(heading[1]) === expected) {
+        chapter = /source crosswalk|study strategy/i.test(heading[2]) ? '' : heading[2].trim();
+        expected++;
+        current = null;
+        continue;
+      }
+      if (!chapter || !value || /(?:\bINTEGRATED EXAM NOTES$|[•·]\s*EXAM REVISION\s*\d*$|^Sources?:\s|^\d+$)/i.test(value)) continue;
+      if (!current) {
+        current = { heading: chapter, topic: chapter, module: fileName, lectureUnit: chapter, facts: [] };
+        sections.push(current);
+      }
+      current.facts.push({text:value,sourceFile:fileName,documentId,pageNumber:page});
+    }
+    if (expected >= 3 && sections.length) {
+      for (const section of sections) section.facts = stitchWrappedFacts(section.facts);
+      return { sections, characters:text.length, source:fileName };
+    }
+  }
   if(!legacy&&rawLines.filter(line=>sourceMarker.test(line.trim())).length>=2){
     const sections:ParsedSection[]=[];
     let page:number|null=null, current:ParsedSection|null=null;

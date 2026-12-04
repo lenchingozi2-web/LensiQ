@@ -62,6 +62,14 @@ export function matchCuratedClassVisual(heading:string,content=''):MatchedClassV
     }
   }
   if(!best&&content){
+    if (/\b(?:peptidoglycan|bacterial cell wall)\b/i.test(content)) {
+      const envelope = LIVE_CLASS_MODEL_CATALOG.find(asset => asset.key === 'gramCellEnvelope');
+      if (envelope) return {mode:'anatomy_3d',asset_url:envelope.modelUrl,title:envelope.title,source:envelope.source};
+    }
+    for (const molecule of LIVE_CLASS_MOLECULE_CATALOG) {
+      if (molecule.topics.some(term => term.length >= 8 && content.toLowerCase().includes(term)))
+        return {mode:'molecule_3d',asset_url:molecule.modelUrl,title:molecule.title,source:molecule.source};
+    }
     for(const [pattern,target] of aliases)if(pattern.test(content))return matchCuratedClassVisual(target);
 
     // Exact, substantive catalogue phrases only; do not use generic words like cell.
