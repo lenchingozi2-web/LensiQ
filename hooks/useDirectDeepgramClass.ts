@@ -97,7 +97,7 @@ export function useDirectDeepgramClass(options: Options) {
   const runtime = useRef<DirectClassRuntime | null>(null);
   if (!runtime.current) runtime.current = new DirectClassRuntime({
     request: body => jsonRequest('/api/live-class/orchestrate', { ...body, transport: 'direct-deepgram' }, requestAbort.current.signal) as Promise<DirectReply>, play,
-    prepareAhead:true, prefetch:async(text,signal)=>{await synthesize(text,signal);}, restartPassage:key=>offsets.current.delete(key),
+    teachingPauseMs:500, prepareAhead:true, prefetch:async(text,signal)=>{await synthesize(text,signal);}, restartPassage:key=>offsets.current.delete(key),
     onVisual: (...args) => current.current.onVisual(...args), onTranscript: (...args) => current.current.onTranscript(...args),
     onStatus: status => current.current.onStatus?.(status), onError: error => current.current.onError?.(error), onComplete: () => current.current.onComplete?.(),
   });

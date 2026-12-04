@@ -2,7 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BankQuestion } from './lesson-author';
 export async function relatedBankQuestion(db:SupabaseClient,course:string,topic:string):Promise<BankQuestion|null>{
   const subject=/pharmacology/i.test(course)?'Pharmacology':'Pathology';
-  const {data,error}=await db.rpc('search_question_bank',{search_text:topic.slice(0,250),subject_filter:subject,division_filter:subject==='Pathology'?(/ha?ematology|haematology/i.test(course)?'Haematology/Immunology':course):null,max_results:5});
+  // The RPC requires all query words. Bookkeeping words in chapter titles
+  // otherwise hide relevant questions, e.g. "Foundations of chemotherapy".
+  const terms = topic.replace(/\b(?:foundations?|principles?|introduction|overview|chapter|the|of|and|other|to)\b/gi, ' ')
+    .replace(/[^\p{L}\p{N} -]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const {data,error}=await db.rpc('search_question_bank',{search_text:(terms || topic).slice(0,250),subject_filter:subject,division_filter:subject==='Pathology'?(/ha?ematology|haematology/i.test(course)?'Haematology/Immunology':course):null,max_results:5});
   if(error||!Array.isArray(data))return null;
   for(const q of data){
     if(!q.question_text||!(q.relevance>0))continue;

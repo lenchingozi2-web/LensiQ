@@ -141,8 +141,8 @@ function VoiceTutorContent() {
   const [micMuted, setMicMuted] = useState(false);
   const [pressToTalk, setPressToTalk] = useState(true);
   const [pressPhase, setPressPhase] = useState<'idle'|'holding'|'listening'|'processing'|'empty'>('idle');
-  const [teachingPace,setTeachingPace]=useState(0.94);
-  const teachingPaceRef=useRef(0.94);
+  const [teachingPace,setTeachingPace]=useState(0.90);
+  const teachingPaceRef=useRef(0.90);
   const visualExploreAtRef=useRef(0);
   useEffect(()=>{const saved=Number(localStorage.getItem('lensiq.teaching-pace'));if(saved>=0.8&&saved<=1.15){teachingPaceRef.current=saved;queueMicrotask(()=>setTeachingPace(saved));}},[]);
   const pressTurnRef = useRef<string | null>(null);

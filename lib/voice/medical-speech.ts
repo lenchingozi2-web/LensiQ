@@ -1,4 +1,7 @@
 const ABBREVIATIONS: Record<string, string> = {
+  MIC: 'minimum inhibitory concentration', MBC: 'minimum bactericidal concentration',
+  DHFR: 'dihydrofolate reductase', PBPs: 'penicillin binding proteins', PBP: 'penicillin binding protein',
+  MOA: 'mechanism of action', ATP: 'A T P',
   eGFR: 'estimated glomerular filtration rate', HbA1c: 'haemoglobin A one C', NSAIDs: 'nonsteroidal anti-inflammatory drugs',
   NSAID: 'nonsteroidal anti-inflammatory drug', CYP3A4: 'cytochrome P four fifty, three A four', ACE: 'angiotensin converting enzyme',
   'H&E': 'haematoxylin and eosin', TB: 'tuberculosis', MI: 'myocardial infarction', CHF: 'congestive heart failure',
@@ -52,7 +55,7 @@ export function prosodicSpeech(input: string): string {
 }
 
 /** Normalize first, then split only at whitespace/sentence boundaries; never split a medical token. */
-export function chunkMedicalSpeech(input: string, target = 420, hardCap = 1500): string[] {
+export function chunkMedicalSpeech(input: string, target = 220, hardCap = 1500): string[] {
   const normalized = medicalSpeech(input);
   if (!normalized) return [];
   const cap = Math.min(Math.max(200, hardCap), 1500);

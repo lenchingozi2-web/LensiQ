@@ -105,7 +105,7 @@ export async function POST(request:Request){
       if(error||!data)throw new Error('Concept lookup failed');
       const concept=data as ConceptRecord;
       if(direct){
-        const question=segmentIndex===0&&state.cursor%3===1?await relatedBankQuestion(admin!,session?.course_name||'',concept.title):null;
+        const question=((segmentIndex===0&&state.cursor%3===1)||(state.cursor===0&&segmentIndex===3))?await relatedBankQuestion(admin!,session?.course_name||'',concept.title):null;
         const priorIds=state.nodes.slice(Math.max(0,state.cursor-8),state.cursor);
         const prior=priorIds.length?await admin!.from('syllabus_concept_nodes').select('title').in('id',priorIds).eq('syllabus_id',record.syllabus_id).eq('user_id',user!.id):{data:[]};
         const authored=await authorDirectTeachingSegment(sessionId,record.syllabus_id,state.state_version,concept,segmentIndex,{question,sessionBrief:{course:session?.course_name||'',current_concept:concept.title,already_taught:(prior.data||[]).map((n:{title:string})=>n.title),recent_questions:record.session_memory_json?.recent_questions||[],source_mode:record.session_memory_json?.source_mode||'uploaded'}});

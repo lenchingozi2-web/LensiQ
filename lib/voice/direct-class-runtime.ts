@@ -10,6 +10,7 @@ type Dependencies = {
   prefetch?: (text:string,signal:AbortSignal) => Promise<void>;
   restartPassage?: (key:string) => void;
   prepareAhead?: boolean;
+  teachingPauseMs?: number;
   onVisual: (cue: VisualCue, index: number, packet: TeachingPacket) => void;
   onTranscript: (role: 'user' | 'assistant', text: string) => void;
   onState?: (state: DirectLessonState) => void;
@@ -118,11 +119,13 @@ export class DirectClassRuntime {
           });
           if (generation !== this.lifecycle || controller.signal.aborted) return;
           this.position.chunk += 1;
+          if(this.deps.teachingPauseMs && this.position.chunk < chunks.length && /[.!?]$/.test(chunks[this.position.chunk-1])) await this.thinkingPause(300);
         }
         if (!this.canTeach()) return;
         this.deps.onTranscript('assistant', cue.spoken_text);
         this.position = { cue: index + 1, chunk: 0 };
-        if(cue.reflection_pause_ms)await this.thinkingPause(cue.reflection_pause_ms);
+        const pause = cue.reflection_pause_ms ?? (index+1 < packet.visual_cues.length ? this.deps.teachingPauseMs : 0);
+        if (pause) await this.thinkingPause(pause);
       }
       if (!this.canTeach() || !this.state) return;
       this.deps.onStatus?.('Preparing the next explanation…');

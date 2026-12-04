@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, type ComponentProps } from 'react';
 import LiveClassVisualStage from '@/components/LiveClassVisualStage';
 import { getLiveClassModelCatalogEntry, getLiveClassMoleculeCatalogEntry } from '@/lib/voice/live-class-model-catalog';
 import type { PhysiologyPreset } from '@/components/PhysiologySimulator';
@@ -13,10 +13,9 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
   const boardRef=useRef<HTMLElement>(null);
   useEffect(()=>{const board=boardRef.current;if(board)board.scrollTop=0;},[cue?.id,steps.length]);
   if(!cue)return <LiveClassVisualStage {...original}/>;
-  const visualWithNotes=(stage:ReactNode)=><div className="relative h-full w-full">{stage}<aside className="pointer-events-none absolute left-3 right-3 z-10 mx-auto max-w-xl rounded-xl border border-white/15 bg-[#0d1827]/90 p-3 text-white" style={{bottom:'calc(var(--class-dock-height, 160px) + 8px)'}} aria-label="Current teaching anchors"><p className="text-[10px] font-bold uppercase tracking-widest text-amber-200">{cue.title}</p>{cue.steps.slice(-2).map((note,i)=><p key={i} className="mt-1 text-base leading-relaxed">{note}</p>)}</aside></div>;
   if(cue.mode==='anatomy_3d'&&cue.asset_url&&getLiveClassModelCatalogEntry(cue.asset_url)){
     const context:VisualContext={type:'model',modelUrl:cue.asset_url,title:cue.title,structureId:original.selectedStructure||cue.structure_id};
-    return visualWithNotes(<LiveClassVisualStage {...original} visualContext={context}/>);
+    return <LiveClassVisualStage {...original} visualContext={context}/>;
   }
   if(cue.mode==='molecule_3d'&&cue.asset_url){
     const asset=getLiveClassMoleculeCatalogEntry(cue.asset_url);
@@ -25,14 +24,14 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
         type:'molecule',modelUrl:asset.modelUrl,pdbId:asset.pdbId,ligand:asset.ligand,
         note:asset.note,title:cue.title,
       };
-      return visualWithNotes(<LiveClassVisualStage {...original} visualContext={context}/>);
+      return <LiveClassVisualStage {...original} visualContext={context}/>;
     }
   }
   const allowedPresets:PhysiologyPreset[]=['cardiac_output','mean_arterial_pressure','alveolar_ventilation',
     'acid_base_balance','anion_gap','drug_half_life','competitive_antagonism','oxygen_content','renal_clearance'];
   if(cue.mode==='physiology_sim'&&cue.structure_id&&allowedPresets.includes(cue.structure_id as PhysiologyPreset)){
     const context:VisualContext={type:'simulation',preset:cue.structure_id as PhysiologyPreset,title:cue.title};
-    return visualWithNotes(<LiveClassVisualStage {...original} visualContext={context}/>);
+    return <LiveClassVisualStage {...original} visualContext={context}/>;
   }
   if(cue.mode==='source_diagram'&&cue.asset_url&&/^https:\/\//i.test(cue.asset_url)){
     return <div className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-auto bg-[#070b13] p-8" aria-label={cue.title}>
