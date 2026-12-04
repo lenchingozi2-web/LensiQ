@@ -17,7 +17,7 @@ type VoiceMessage = { role: 'system' | 'user' | 'assistant'; content: string };
  * dialogue. The worker keeps the six full sources; this request carries only
  * the excerpts that matter to the current answer.
  */
-export function selectVoiceContext(messages: VoiceMessage[]): VoiceMessage[] {
+function selectVoiceContext(messages: VoiceMessage[]): VoiceMessage[] {
   const systems = messages.filter((message) => message.role === 'system');
   const first = systems.slice(0, 1);
   const dynamic = systems.slice(1).slice(-6);

@@ -10,8 +10,8 @@ test('a flow never exposes future steps or more than three points',()=>{for(let 
 test('long voice histories keep strict source policy and the visible model instruction',async()=>{
  const {readFile}=await import('node:fs/promises');const {stripTypeScriptTypes}=await import('node:module');
  const source=await readFile(new URL('../app/api/voice/llm/v1/chat/completions/route.ts',import.meta.url),'utf8');
- const start=source.indexOf('export function selectVoiceContext');const end=source.indexOf('/** Private',start);
- const prepared='type VoiceMessage={role:"system"|"user"|"assistant";content:string};\n'+source.slice(start,end);
+ const start=source.indexOf('function selectVoiceContext');const end=source.indexOf('/** Private',start);
+ const prepared='type VoiceMessage={role:"system"|"user"|"assistant";content:string};\nexport '+source.slice(start,end);
  const {selectVoiceContext}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(prepared)).toString('base64'));
  const messages=[{role:'system',content:'Teacher persona'},{role:'system',content:'UPLOADED SOURCE POLICY: use only the file'},{role:'system',content:'CURRENT INTERACTIVE VISUAL: atherosclerosis'},...Array.from({length:10},(_,i)=>({role:'system',content:'Other internal context '+i})),...Array.from({length:30},(_,i)=>({role:i%2?'assistant':'user',content:'Dialogue '+i}))];
  const result=selectVoiceContext(messages);assert.ok(result.some(m=>m.content.startsWith('UPLOADED SOURCE POLICY:')));assert.ok(result.some(m=>m.content.startsWith('CURRENT INTERACTIVE VISUAL:')));assert.equal(result.filter(m=>m.role!=='system').length,14);
