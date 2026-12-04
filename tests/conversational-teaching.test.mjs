@@ -173,3 +173,35 @@ test('persistent invalid generation never falls back to raw reading',async()=>{
 });
 
  test('expanded spoken medical units preserve numerical fidelity',()=>{const expanded=structuredClone(lesson);expanded.beats[0].speech=expanded.beats[0].speech.replace('5 mg','5 milligrams');expanded.beats[1].speech=expanded.beats[1].speech.replace('15 mL/min','15 millilitres per minute');assert.equal(validateAuthoredLesson(expanded,record).beats.length,2);});
+
+test('omitted pharmacology facts receive an explicit complete repair contract',async()=>{
+ const incomplete=structuredClone(lesson);incomplete.beats[1].fact_ids=[];
+ let calls=0;
+ const packet=await authorTeachingPacket(ids[0],ids[1],1,record,{
+  env:{GROQ_API_KEY:'fixture'},fetcher:async(_url,init)=>{
+   const body=JSON.parse(init.body),input=JSON.parse(body.messages[1].content);
+   calls++;
+   assert.deepEqual(input.required_fact_ids,[0,1]);
+   if(calls===2){
+    assert.deepEqual(input.missing_facts,[{id:1,text:'Avoid use below eGFR 15 mL/min.'}]);
+    assert.match(body.messages[0].content,/Missing fact IDs: 1/);
+    assert.match(body.messages[0].content,/complete replacement plan/);
+   }
+   return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(calls===1?incomplete:lesson)}}]}));
+  },
+ });
+ assert.equal(calls,2);
+ assert.deepEqual(packet.visual_cues.flatMap(cue=>cue.source_fact_ids),[0,1]);
+});
+
+test('provider access errors stay in diagnostics and preserve retry guidance',async()=>{
+ await assert.rejects(()=>generateTeachingJson('JSON only',{}, {
+  env:{GROQ_API_KEY:'fixture',GEMINI_API_KEY:'fixture'},
+  fetcher:async url=>new Response(null,{status:url.includes('groq.com')?429:403,headers:{'retry-after':'45'}}),
+ }),error=>{
+  assert.equal(error.retryAfterMs,45000);
+  assert.match(error.message,/notes are saved/);
+  assert.doesNotMatch(error.message,/HTTP|groq|gemini|403|429/);
+  return true;
+ });
+});

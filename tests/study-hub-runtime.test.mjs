@@ -126,7 +126,7 @@ test('syllabus recompilation clears only its owned staging document and never en
   assert.ok(compiler.indexOf("if(offset===0)")<compiler.indexOf('const prior='));
   assert.match(compiler,/document_atomic_chunks'\)\.delete\(\)\.match\(scope\)\.eq\('document_id',doc\.id\)/);
   assert.match(compiler,/syllabus_concept_nodes'\)\.delete\(\)\.match\(scope\)\.eq\('id',moduleId\)/);
-  assert.match(hook,/firstNodes\.slice\(0,2\)/);
+  assert.doesNotMatch(hook,/step\('node'/);
   assert.doesNotMatch(hook,/inPool\(nodes\.filter\(/);
   assert.match(embeddings,/MAX_CHUNKS_PER_CONCEPT=2/);
   assert.match(embeddings,/MAX_EMBED_TEXT_CHARS=1_200/);

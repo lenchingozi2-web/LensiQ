@@ -61,14 +61,17 @@ def checked(name, fn):
     return value
 
 
-def upload_course():
+def upload_course(uploaded_text=None):
     global syllabus_id
     # The actual no-upload entry first requests a course lesson, then compiles it
     # using the same ephemeral document pipeline as a student's notes.
-    source = request('/api/rag/ingest-batch', {'action': 'course', 'course': 'Anatomical Pathology', 'focus': 'Acute inflammation: vascular permeability, oedema and neutrophil recruitment'})
-    text = source.get('text', '')
-    if len(text) < 700 or source.get('sourceMode') != 'course-knowledge-and-bank':
-        raise RuntimeError('Course entry returned no usable teaching evidence')
+    if uploaded_text is None:
+        source = request('/api/rag/ingest-batch', {'action': 'course', 'course': 'Anatomical Pathology', 'focus': 'Acute inflammation: vascular permeability, oedema and neutrophil recruitment'})
+        text = source.get('text', '')
+        if len(text) < 700 or source.get('sourceMode') != 'course-knowledge-and-bank':
+            raise RuntimeError('Course entry returned no usable teaching evidence')
+    else:
+        text = uploaded_text
     payload = text.encode()
     prepared = request('/api/rag/ingest-batch', {'action': 'prepare', 'files': [{'name': 'Direct tutor test.txt', 'size': len(payload), 'type': 'text/plain'}]})
     syllabus_id = prepared['syllabusId']
@@ -99,6 +102,11 @@ def upload_course():
     if not concepts:
         raise RuntimeError('No teachable course concepts')
     step('lesson', itemId=concepts[0])
+    if uploaded_text is not None:
+        # A second call exercises the saved opening plan rather than regenerating it.
+        step('lesson', itemId=concepts[0])
+        request('/api/rag/cleanup', {'action': 'purge-syllabus', 'syllabusId': syllabus_id})
+
 
 
 def decoded_speech(text):
@@ -192,6 +200,18 @@ def main():
         raise RuntimeError('A direct tutor provider is not configured')
     report['checks'].append('AUTHENTICATED_DIRECT_PROVIDER_CONFIGURATION')
     checked('CHROME_MOBILE_AUDIO_FETCH_BLOB_DECODE_AND_PLAYBACK', browser_audio)
+    checked('UPLOADED_PHARMACOLOGY_SOURCE_COVERAGE_AND_RESUME', lambda: upload_course('''# Introduction to autonomic pharmacology
+The autonomic nervous system regulates involuntary functions in smooth muscle, cardiac muscle and glands.
+The sympathetic and parasympathetic divisions often have opposing effects on the same organ.
+All autonomic preganglionic neurons release acetylcholine at nicotinic receptors in autonomic ganglia.
+Most sympathetic postganglionic neurons release noradrenaline at adrenergic receptors.
+Sympathetic fibres supplying sweat glands are an exception: they release acetylcholine acting at muscarinic receptors.
+Parasympathetic postganglionic neurons release acetylcholine at muscarinic receptors on effector organs.
+The adrenal medulla receives preganglionic sympathetic fibres and releases catecholamines into the circulation.
+Atropine blocks muscarinic receptors; it does not block nicotinic receptors at ordinary therapeutic concentrations.
+Beta-2 receptor activation relaxes bronchial smooth muscle, whereas muscarinic receptor activation promotes bronchoconstriction.
+Non-selective beta blockers can worsen bronchospasm and should be avoided in susceptible patients with asthma.
+'''))
     checked('COURSE_ENTRY_UPLOAD_INDEX_AND_FIRST_EXPLANATION', upload_course)
     conversation = request('/api/teaching/conversations', {'courseName': 'Anatomical Pathology', 'title': 'Disposable direct classroom verification', 'sessionType': 'live_class'})
     reservation = request('/api/live-class/session', {'courseName': 'Anatomical Pathology', 'syllabusId': syllabus_id, 'conversationId': conversation['conversation']['id']})

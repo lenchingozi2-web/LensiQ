@@ -156,24 +156,20 @@ export function useHybridStudyRAG(){
         {syllabusId:syllabus,action,itemId,offset},AbortSignal.any([signal,AbortSignal.timeout(52000)])),signal);
       const plan=await step('prepare');
       let openingPrepared=false,openingAttempted=false,openingPromise:Promise<void>|null=null;
-      let openingFailure='';
-      const prepareOpening=async(nodes:SyllabusTreeNode[])=>{
+      let openingFailure='',openingRetryAt=0;
+      const prepareOpening=async(nodes:SyllabusTreeNode[],retry=false)=>{
         const first=nodes.find(n=>n.node_type==='concept');
-        if(openingPrepared||openingAttempted||!first)return;
+        if(openingPrepared||(openingAttempted&&!retry)||!first)return;
+        if(retry&&openingRetryAt>Date.now())return;
         openingAttempted=true;
         setProgress({stage:'Preparing first explanation',current:0,total:1,detail:first.title});
         openingPromise=postJson('/api/rag/compile-syllabus',{syllabusId:syllabus,action:'lesson',itemId:first.id,offset:0},AbortSignal.any([signal,AbortSignal.timeout(52000)])).then(()=>{signal.throwIfAborted();openingPrepared=true;}).catch(failure=>{
           signal.throwIfAborted();openingFailure=failure instanceof Error?failure.message:'Teaching provider unavailable';
+          openingRetryAt=Date.now()+Number((failure as {retryAfterMs?:number})?.retryAfterMs||0);
         });
       };
       const docs=plan.documents as {id:string;indexed:boolean}[];
-      const completed=new Set<string>();let total=0;
-      const enrich=async(node:SyllabusTreeNode)=>{
-        try{await step('node',node.id);}
-        catch(failure){signal.throwIfAborted();setFlagged(old=>[...old,node.title]);if(!completed.size)console.warn('Using indexed source text',failure instanceof Error?failure.name:'');}
-        signal.throwIfAborted();completed.add(node.id);
-        setProgress({stage:'Preparing concepts',current:completed.size,total,detail:node.title});
-      };
+      let total=0;
       let firstOffset=0;
       if(!docs[0].indexed){
         setProgress({stage:'Reading first document',current:0,total:docs.length});
@@ -186,13 +182,12 @@ export function useHybridStudyRAG(){
       // These nodes already contain the complete cited source and a usable visual.
       // Semantic vectors and optional Flash layout hints must never hold the classroom door.
       signal.throwIfAborted();await prepareOpening(firstNodes);
-      // Only the first two concepts receive optional vectors before class entry.
-      await inPool(firstNodes.slice(0,2),enrich,1);
+      // The cited source index is sufficient for entry; optional embeddings
+      // must not compete with the opening explanation or overwrite its progress.
       let parsed=docs.filter(d=>d.indexed).length;
       // Publish source pages in lecture order. Parallel document parsing could
       // expose a later lecture before an earlier one, causing the tutor to
       // append the missing earlier concepts after the later lecture.
-      // Optional concept enrichment still uses the bounded three-way pool.
       for(const [i,doc] of docs.entries()){
         if(doc.indexed)continue;
         let offset=i===0?firstOffset:0;
@@ -213,6 +208,12 @@ export function useHybridStudyRAG(){
       total=nodes.length;
       // Publish the complete deterministic outline before waiting for a model.
       if(openingPromise)await openingPromise;
+      // One recovery attempt after indexing; never restart document uploads or
+      // silently accept an unverified explanation. Respect provider Retry-After.
+      if(!openingPrepared){
+        await prepareOpening(nodes,true);
+        if(openingPromise)await openingPromise;
+      }
       if(!openingPrepared)throw new Error('Source index ready. '+(openingFailure||'First explanation unavailable.'));
       setReady(true);
       signal.throwIfAborted();setStatus('ready');
