@@ -147,7 +147,13 @@ def browser_audio():
                 'sameSite': 'Lax', 'expires': cookie.expires if cookie.expires is not None else -1}
                 for cookie in cookie_jar if cookie.domain.lstrip('.') == 'www.lenxiq.online'])
             page = context.new_page()
-            page.goto(APP + '/voice?mode=class', wait_until='domcontentloaded', timeout=45000)
+            # Keep the browser media probe on an isolated same-origin page.
+            # React hydration/navigation must not remove the injected test button
+            # or reset its result while the real authenticated audio API runs.
+            probe_url = APP + '/__direct_audio_validation'
+            page.route(probe_url, lambda route: route.fulfill(status=200, content_type='text/html',
+                body='<!doctype html><html><head><title>Classroom audio validation</title></head><body></body></html>'))
+            page.goto(probe_url, wait_until='domcontentloaded', timeout=45000)
             page.evaluate("""() => {
                 const button = document.createElement('button');
                 button.textContent = 'Verify tutor audio';
@@ -156,7 +162,7 @@ def browser_audio():
                     let audio, url;
                     try {
                         const response = await fetch('/api/live-class/speak', {method:'POST',headers:{'content-type':'application/json'},
-                            body:JSON.stringify({text:'Cells enlarge to increase organ function.',mode:'max_hours',voiceModel:'max_hours:male'})});
+                            body:JSON.stringify({text:'Cells enlarge to increase organ function.',mode:'max_hours',voiceModel:'max_hours:male'}),signal:AbortSignal.timeout(35000)});
                         if (!response.ok) throw new Error('Audio HTTP ' + response.status);
                         const blob = await response.blob();
                         if (!blob.size || !blob.type.startsWith('audio/')) throw new Error('No browser audio bytes');
@@ -175,7 +181,7 @@ def browser_audio():
                 document.body.append(button);
             }""")
             page.get_by_role('button', name='Verify tutor audio', exact=True).click()
-            page.wait_for_function('window.audioValidation !== undefined', timeout=35000)
+            page.wait_for_function('window.audioValidation !== undefined', timeout=55000)
             result = page.evaluate('window.audioValidation')
             if not result.get('ok'):
                 raise RuntimeError('Chrome audio download/playback failed: ' + result.get('error', 'unknown'))
@@ -199,7 +205,6 @@ def main():
     if not configuration.get('deepgramConfigured') or not configuration.get('groqConfigured'):
         raise RuntimeError('A direct tutor provider is not configured')
     report['checks'].append('AUTHENTICATED_DIRECT_PROVIDER_CONFIGURATION')
-    checked('CHROME_MOBILE_AUDIO_FETCH_BLOB_DECODE_AND_PLAYBACK', browser_audio)
     checked('UPLOADED_PHARMACOLOGY_SOURCE_COVERAGE_AND_RESUME', lambda: upload_course('''# Introduction to autonomic pharmacology
 The autonomic nervous system regulates involuntary functions in smooth muscle, cardiac muscle and glands.
 The sympathetic and parasympathetic divisions often have opposing effects on the same organ.
@@ -247,6 +252,7 @@ Non-selective beta blockers can worsen bronchospasm and should be avoided in sus
         if advanced['state']['cursor'] <= unchanged['cursor'] and advanced['state']['phase'] != 'COMPLETED':
             raise RuntimeError('Did not advance to the next concept')
     report['checks'].append('ORDERED_SEGMENT_OR_CONCEPT_PROGRESSION')
+    checked('CHROME_MOBILE_AUDIO_FETCH_BLOB_DECODE_AND_PLAYBACK', browser_audio)
     request('/api/live-class/session', {'sessionId': session_id, 'durationSeconds': 0}, method='DELETE')
     rows = request('/rest/v1/study_syllabi?select=status&user_id=eq.' + user_id + '&id=eq.' + syllabus_id, service=True)
     if rows and rows[0]['status'] != 'purged':
