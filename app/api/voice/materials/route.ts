@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server';
 import { extractLectureText } from '@/lib/curriculum/extract-text';
 import { getLectureFileExtension, isSupportedLectureFile, normalizeLectureFileName, normalizeLectureMimeType } from '@/lib/curriculum/file-types';
 import { detectMaterialBranches } from '@/lib/curriculum/material-profile';
+import { extractSlideVisuals } from '@/lib/curriculum/extract-slide-visuals';
 import { includesLiveClass } from '@/lib/plans';
 import { createClassMaterialMap } from '@/lib/ai/live-class-material-map';
 
@@ -132,12 +133,42 @@ export async function POST(request: Request) {
   }
 
   let materialMapUrl: string | null = null;
+  const storedPaths = [storagePath];
+  const extractedImages: Array<{pageNumber:number;imageNumber:number;width:number;height:number;url:string;path:string}> = [];
+  let visualExtractionStatus: 'complete'|'no_embedded_images'|'not_supported'|'failed' = 'not_supported';
+  if (/\.(?:pdf|pptx)$/i.test(value.name)) {
+    try {
+      const images = await extractSlideVisuals(Buffer.from(await value.arrayBuffer()), value.name);
+      const folder = storagePath.slice(0, storagePath.lastIndexOf('/'));
+      for (const image of images) {
+        const imagePath = `${folder}/visuals/page-${String(image.pageNumber).padStart(4,'0')}-image-${String(image.imageNumber).padStart(2,'0')}.webp`;
+        const {error:imageError} = await supabase.storage.from(STORAGE_BUCKET)
+          .upload(imagePath, image.buffer, {contentType:image.contentType,upsert:false});
+        if (imageError) throw imageError;
+        storedPaths.push(imagePath);
+        const {data:imageLink,error:linkError} = await supabase.storage.from(STORAGE_BUCKET).createSignedUrl(imagePath, 2 * 60 * 60);
+        if (linkError || !imageLink?.signedUrl) throw linkError || new Error('Image URL unavailable');
+        extractedImages.push({pageNumber:image.pageNumber,imageNumber:image.imageNumber,width:image.width,height:image.height,url:imageLink.signedUrl,path:imagePath});
+      }
+      visualExtractionStatus = extractedImages.length ? 'complete' : 'no_embedded_images';
+    } catch (visualError) {
+      await supabase.storage.from(STORAGE_BUCKET).remove(storedPaths.slice(1)).catch(() => undefined);
+      storedPaths.splice(1);
+      extractedImages.splice(0);
+      visualExtractionStatus = 'failed';
+      console.warn('Live Class embedded image extraction unavailable', {
+        extension: getLectureFileExtension(value.name,value.type),
+        errorType: visualError instanceof Error ? visualError.name : 'unknown',
+      });
+    }
+  }
   try {
-    const materialMap = await createClassMaterialMap(extractedText, value.name);
+    const materialMap = {...await createClassMaterialMap(extractedText, value.name), visuals: extractedImages.map(({pageNumber,imageNumber,width,height,url})=>({pageNumber,imageNumber,width,height,url}))};
     const mapPath = storagePath.replace(/\.parsed\.txt$/, '.class-map.json');
     const { error: mapError } = await supabase.storage.from(STORAGE_BUCKET)
       .upload(mapPath, Buffer.from(JSON.stringify(materialMap), 'utf8'), {contentType:'application/json',upsert:false});
     if (!mapError) {
+      storedPaths.push(mapPath);
       const {data: mapLink} = await supabase.storage.from(STORAGE_BUCKET).createSignedUrl(mapPath, 2 * 60 * 60);
       materialMapUrl = mapLink?.signedUrl || null;
     }
@@ -150,7 +181,10 @@ export async function POST(request: Request) {
   const profile = detectMaterialBranches(extractedText, value.name, extractedText.length);
   return NextResponse.json({
     path: storagePath,
+    paths: storedPaths,
     materialMapUrl,
+    visuals: extractedImages.map(({pageNumber,imageNumber,width,height,url})=>({pageNumber,imageNumber,width,height,url})),
+    visualExtractionStatus,
     signedUrl: signedData.signedUrl,
     parsed: true,
     sourceFileName: value.name,

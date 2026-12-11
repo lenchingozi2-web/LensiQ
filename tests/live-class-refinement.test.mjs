@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {stripTypeScriptTypes} from 'node:module';
 import {medicalSpeech,prosodicSpeech,speechSentences,chunkMedicalSpeech} from '../lib/voice/medical-speech.ts';
 import {parseTeachingPacket} from '../lib/live-class/visual-protocol.ts';
+const read=path=>readFile(new URL(path,import.meta.url),'utf8');
 async function load(path,deps={}){
  const source=(await readFile(new URL(path,import.meta.url),'utf8')).replace(/^import .*\n/gm,'');
  const key='__refine'+Math.random().toString(36).slice(2);globalThis[key]=deps;
@@ -109,6 +110,42 @@ test('course-only questions use medical knowledge while uploaded classes retain 
   assert.equal(input.audible_passage,'We were discussing membrane injury.');assert.ok(predicates.some(([table,k,v])=>table==='syllabus_concept_nodes'&&k==='id'&&v===audible));assert.ok(predicates.some(([table,k,v])=>table==='syllabus_concept_nodes'&&k==='user_id'&&v==='owner'));
   assert.match(prompt,mode==='course'?/WITHOUT uploaded material/:/Ground answers in supplied lecture evidence/);
  }
+});
+test('Pre-Class uploads persist extracted embedded images as signed, page-labelled figures and clean every derived path',async()=>{
+ const route=await read('../app/api/voice/materials/route.ts'),setup=await read('../components/PreClassSetup.tsx');
+ assert.match(route,/extractSlideVisuals\(Buffer\.from\(await value\.arrayBuffer\(\)\), value\.name\)/);
+ assert.match(route,/\/visuals\/page-\$\{String\(image\.pageNumber\)/);assert.match(route,/createSignedUrl\(imagePath, 2 \* 60 \* 60\)/);
+ assert.match(route,/visualExtractionStatus/);assert.match(route,/paths: storedPaths/);
+ assert.match(setup,/Page \{visual\.pageNumber\} · Figure \{visual\.imageNumber\}/);
+ assert.match(setup,/uploadedPathsRef\.current\.set\(fileKey\(file\), Array\.isArray\(result\.paths\)/);
+ assert.match(setup,/removedPathsRef\.current\.push\(\.\.\.\(uploadedPathsRef\.current\.get\(key\)\s*\?\?\s*\[\]\)\)/);
+});
+test('page-cited source diagrams beat curated assets and images can come from several cited pages',async()=>{
+ const author=await read('../lib/live-class/lesson-author.ts'),compiler=await read('../lib/rag/syllabus-compiler.ts');
+ assert.match(author,/hasSourceImages\?spec:null\)\|\|matchCuratedClassVisual\(clinicalTitle\)/);
+ assert.doesNotMatch(author,/matchCuratedClassVisual\(clinicalTitle,record\.consolidated_notes/);
+ assert.match(compiler,/const pageCitations=citations\.filter/);assert.match(compiler,/\.slice\(0,8\) as Array/);
+ assert.match(compiler,/sourceUrls\.length>=4/);assert.match(compiler,/mode:'source_diagram'/);
+});
+test('process-flow cue distinguishes sequences from causes and renders readable labeled stages',async()=>{
+ const id='11111111-1111-4111-8111-111111111111';
+ const cue=parseTeachingPacket({type:'TEACHING_PACKET',session_id:id,syllabus_id:id,state_version:1,concept_node_id:id,title:'Flow',visual_cues:[{id:'flow',mode:'whiteboard',title:'Infection',spoken_text:'Infection progresses.',steps:[],mechanism_flow_kind:'sequence',mechanism_flow_arrows:['Exposure','Attachment','Invasion'],citations:[]}]}).visual_cues[0];
+ const component=await read('../components/voice/DynamicWhiteboardStage.tsx'),author=await read('../lib/live-class/lesson-author.ts');
+ assert.equal(cue.mechanism_flow_kind,'sequence');assert.match(author,/mechanism_flow_kind:isSequence\?\s*'sequence' as const:'causal' as const/);
+ assert.match(component,/function FlowDiagram/);assert.match(component,/text-base font-bold leading-snug/);assert.match(component,/Stage \$\{index\+1\}/);
+ assert.doesNotMatch(component,/fontSize="10"|grid-cols-2 gap-2 sm:grid-cols-3/);
+});
+test('tutor preparation identifies provider failures without weakening clinical validation',async()=>{
+ const author=await read('../lib/live-class/lesson-author.ts'),route=await read('../app/api/live-class/orchestrate/route.ts'),voice=await read('../app/voice/page.tsx');
+ for(const kind of ['provider_access','provider_rate_limited','lesson_validation','provider_unavailable'])assert.ok(author.includes("'"+kind+"'"));
+ assert.match(route,/failureCode,retryable:failureCode==='provider_rate_limited'\|\|failureCode==='provider_unavailable'/);
+ assert.match(route,/did not pass LenxiQ’s medical\/source checks/);assert.match(voice,/providerPreparationBlocked/);
+ assert.match(voice,/Retry tutor preparation/);
+});
+test('cozy rhythmic ambience is selectable by default and loops as a static public audio asset',async()=>{
+ const voice=await read('../app/voice/page.tsx');
+ assert.match(voice,/id: 'cozy-beat'.*\/audio\/live-class-cozy-beat\.mp3/);
+ assert.match(voice,/useState\('cozy-beat'\)/);assert.match(voice,/<audio ref=\{ambienceAudioRef\} loop/);
 });
 test('questions begin immediately while next-concept preparation is still pending',async()=>{
  const {DirectClassRuntime}=await load('../lib/voice/direct-class-runtime.ts',{chunkMedicalSpeech,parseTeachingPacket});

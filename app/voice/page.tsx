@@ -39,6 +39,7 @@ type MicMonitor = { context: AudioContext; source: MediaStreamAudioSourceNode; a
 type AmbienceGraph = { context: AudioContext; source: MediaElementAudioSourceNode; gain: GainNode };
 
 const SOUNDSCAPES: Soundscape[] = [
+  { id: 'cozy-beat', label: 'Cozy Steady Beat', description: 'Warm piano and a soft, even lo-fi pulse—easy to hear, calm under the tutor, and looped for class.', src: '/audio/live-class-cozy-beat.mp3' },
   { id: 'deep-focus', label: 'Deep Focus', description: 'Low, dark, spacious tones for sustained concentration.', src: '/audio/live-class-deep-focus.wav' },
   { id: 'warm-drift', label: 'Warm Drift', description: 'Soft rounded harmony with a gentle, cosy motion.', src: '/audio/live-class-warm-drift.wav' },
   { id: 'night-library', label: 'Night Library', description: 'Quiet, slow, grounded ambience for reflective learning.', src: '/audio/live-class-night-library.wav' },
@@ -164,7 +165,7 @@ function VoiceTutorContent() {
   const [replaying, setReplaying] = useState(false);
   const [ambienceEnabled, setAmbienceEnabled] = useState(false);
   const [ambienceOpen, setAmbienceOpen] = useState(false);
-  const [ambienceId, setAmbienceId] = useState('deep-focus');
+  const [ambienceId, setAmbienceId] = useState('cozy-beat');
   const [ambienceNotice, setAmbienceNotice] = useState('');
   const [ambienceVolume, setAmbienceVolume] = useState(0.26);
   const [recordingDownloadUrl, setRecordingDownloadUrl] = useState<string | null>(null);
@@ -213,7 +214,8 @@ function VoiceTutorContent() {
   },[sessionId,currentLiveRoom,reconnectingTutor,beginSyllabusLesson,rag.ready,rag.syllabusId,visualSync.cue]);
   useEffect(()=>{
     if(!connected){recoveryAttemptsRef.current=0;queueMicrotask(()=>setRecoveryAttempts(0));return;}
-    if(!tutorFailure||reconnectingTutor||recoveryAttemptsRef.current>=2)return;
+    const providerPreparationBlocked=/could not authorize|rate-limited|did not pass LenxiQ’s medical\/source checks/i.test(tutorFailure);
+    if(!tutorFailure||providerPreparationBlocked||reconnectingTutor||recoveryAttemptsRef.current>=2)return;
     const timer=window.setTimeout(()=>{recoveryAttemptsRef.current++;setRecoveryAttempts(recoveryAttemptsRef.current);void reconnectTutor();},recoveryAttemptsRef.current?4000:1000);
     return()=>window.clearTimeout(timer);
   },[connected,tutorFailure,reconnectingTutor,reconnectTutor]);
@@ -1694,8 +1696,8 @@ function VoiceTutorContent() {
       <ClassroomControls microphoneActive={directTransport ? directClass.phase === 'listening' : !micMuted} vadDetected={micHearing} purgeStatus={syllabusLessonStatus} onEnd={() => void endSession()} />
     </header>}
 
-    {connected && ((tutorFailure&&recoveryAttempts>=2)||audioState==='blocked')&&<aside role="alert" className="absolute inset-x-3 top-28 z-50 mx-auto max-w-lg rounded-xl border border-amber-300/40 bg-slate-950 p-3 text-sm text-amber-100">
-      {tutorFailure&&recoveryAttempts>=2&&<p>The tutor is temporarily unavailable. Your class is paused and your lecture is saved.</p>}
+    {connected && ((tutorFailure&&(recoveryAttempts>=2||/could not authorize|rate-limited|did not pass LenxiQ’s medical\/source checks/i.test(tutorFailure)))||audioState==='blocked')&&<aside role="alert" className="absolute inset-x-3 top-28 z-50 mx-auto max-w-lg rounded-xl border border-amber-300/40 bg-slate-950 p-3 text-sm text-amber-100">
+      {tutorFailure&&<div><p>{tutorFailure}</p><button type="button" disabled={reconnectingTutor} onClick={()=>{recoveryAttemptsRef.current=2;setRecoveryAttempts(2);void reconnectTutor();}} className="mt-2 rounded-lg bg-white px-3 py-2 font-bold text-slate-950 disabled:opacity-50">{reconnectingTutor?'Retrying…':'Retry tutor preparation'}</button></div>}
       {audioState==='blocked'&&<button className="ml-2 rounded-lg bg-white px-3 py-2 font-bold text-slate-950" onClick={()=>void toggleTutorAudio()}>Tap to enable audio</button>}
     </aside>}
     {connected && rag.ready && <SyllabusNavigatorRail nodes={rag.tree}

@@ -12,6 +12,7 @@ export type VisualCue = {
   learning_activity?: string;
   comparison_table?: { columns: string[]; rows: string[][] };
   mechanism_flow_arrows?: string[];
+  mechanism_flow_kind?: 'causal'|'sequence';
   high_yield_pearl?: string;
   asset_url?: string;
   asset_urls?: string[];
@@ -83,6 +84,7 @@ export function parseVisualCue(raw: unknown): VisualCue {
     source_fact_ids:Array.isArray(v.source_fact_ids)?v.source_fact_ids.filter((n):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0).slice(0,200):undefined,
     comparison_table,
     mechanism_flow_arrows:safeStringArray(v.mechanism_flow_arrows,30,240),
+    mechanism_flow_kind:v.mechanism_flow_kind==='causal'||v.mechanism_flow_kind==='sequence'?v.mechanism_flow_kind:undefined,
     high_yield_pearl:safeText(v.high_yield_pearl,500)||undefined,
     asset_url:asset||undefined,
     asset_urls:assets.length?assets:undefined,

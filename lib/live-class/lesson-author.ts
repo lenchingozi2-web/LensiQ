@@ -9,7 +9,7 @@ import { parseRetryAfterMs } from '@/lib/http/retry-after';
 export type BankQuestion={id:string;question:string;answer:string};
 type AuthorOptions={directSegment?:boolean;env?:Record<string,string|undefined>;fetcher?:typeof fetch;question?:BankQuestion|null;schema?:Record<string,unknown>;maxTokens?:number;signal?:AbortSignal;sessionBrief?:Record<string,unknown>;validate?:(value:unknown)=>unknown};
 export const TEACHING_VERSION=3;
-const AUTHOR_REVISION=12;
+const AUTHOR_REVISION=13;
 export function teachingFingerprint(record:ConceptRecord){return createHash('sha256').update(record.title+'\n'+record.consolidated_notes).digest('hex');}
 const MAX_SEGMENT_CHARS=1150*4;
 const MAX_SEGMENT_FACTS=24;
@@ -121,6 +121,7 @@ export async function generateTeachingJson(instruction:string,data:unknown,optio
   const mouth=env.GROQ_CLASS_MOUTH_MODEL||'openai/gpt-oss-20b';
   let retryAfterMs=0;
   const failures:string[]=[];
+  let validationRejected=false;
   const candidates=[...(env.GROQ_API_KEY?[{provider:'groq',model:mouth},{provider:'groq',model:'openai/gpt-oss-20b'},...(options.directSegment?[{provider:'groq',model:'qwen/qwen3.8-27b'}]:[]),{provider:'groq',model:'openai/gpt-oss-120b'}]:[]),
     ...(key?[{provider:'gemini',model:primary},{provider:'gemini',model:env.GEMINI_FALLBACK_MODEL||'gemini-3.6-flash'}]:[])];
   const seen=new Set<string>();
@@ -168,6 +169,7 @@ export async function generateTeachingJson(instruction:string,data:unknown,optio
       if(!options.validate)return result;
       try{return options.validate(normalizeTeachingPlan(result));}
       catch(error){
+        validationRejected=true;
         const message=error instanceof Error?error.message:'Invalid structured teaching sequence';
         failures.push(id+': '+message);
         try{
@@ -188,7 +190,12 @@ export async function generateTeachingJson(instruction:string,data:unknown,optio
     }
   }
   console.warn('Teaching provider attempts exhausted',{failures});
-  const unavailable=new Error('The tutor could not finish a verified explanation. Your notes are saved. Please resume preparation shortly.') as Error & {retryAfterMs?:number};
+  const failureKind: 'provider_access'|'provider_rate_limited'|'lesson_validation'|'provider_unavailable' =
+    failures.some(item=>/HTTP (?:401|403)\b/.test(item))?'provider_access':
+    failures.some(item=>/HTTP 429\b/.test(item))?'provider_rate_limited':
+    validationRejected?'lesson_validation':'provider_unavailable';
+  const unavailable=new Error('The tutor could not finish a verified explanation. Your notes are saved.') as Error & {retryAfterMs?:number;failureKind?:string};
+  unavailable.failureKind=failureKind;
   if(retryAfterMs)unavailable.retryAfterMs=retryAfterMs;
   throw unavailable;
 }
@@ -292,7 +299,8 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
   const clinicalTitle=cleanClinicalTitle(record.title);
   const sourceName=Array.isArray(record.source_citations_json)?String(record.source_citations_json[0]?.file_name||''):'';
   const context=/prostat|colon|cardiac|renal|kidney|receptor|pharmac|carcinoma|inflamm/i.test(sourceName)?sourceName.replace(/\.[a-z0-9]+$/i,'').replace(/[_-]+/g,' ').replace(/\b(?:lecture|slides?|year\s*\d+)\b/gi,'').trim():'';
-  let visual=matchCuratedClassVisual(clinicalTitle,record.consolidated_notes+' '+context)||(['anatomy_3d','molecule_3d','physiology_sim','source_diagram'].includes(String(spec.mode))?spec:null);
+  const hasSourceImages=spec.mode==='source_diagram'&&(typeof spec.asset_url==='string'||Array.isArray(spec.asset_urls));
+  let visual=(hasSourceImages?spec:null)||matchCuratedClassVisual(clinicalTitle)||(['anatomy_3d','molecule_3d','physiology_sim'].includes(String(spec.mode))?spec:null);
   const cache=spec.authored as {version?:number;revision?:number;fingerprint?:string;lesson?:{segments?:unknown};questionId?:string;sourceFallback?:boolean;fallbackUntil?:number}|undefined;
   let lessons:AuthoredPlan[]=[];
   const cacheMatches=cache?.version===TEACHING_VERSION&&cache.revision===AUTHOR_REVISION&&cache.fingerprint===teachingFingerprint(record)&&cache.questionId===(options.question?.id||'');
@@ -326,14 +334,16 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
     }catch(error){
       options.signal!.throwIfAborted();
       console.warn('Conversational teaching plan unavailable',{reason:error instanceof Error?error.message:'unknown'});
-      const unavailable=new Error('The tutor could not finish a verified explanation. Your notes are saved. Please resume preparation shortly.') as Error & {retryAfterMs?:number};
+      const unavailable=new Error('The tutor could not finish a verified explanation. Your notes are saved.') as Error & {retryAfterMs?:number;failureKind?:string};
       const retryAfterMs=(error as {retryAfterMs?:unknown})?.retryAfterMs;
+      const failureKind=(error as {failureKind?:unknown})?.failureKind;
       if(typeof retryAfterMs==='number'&&retryAfterMs>0)unavailable.retryAfterMs=retryAfterMs;
+      if(typeof failureKind==='string')unavailable.failureKind=failureKind;
       throw unavailable;
     }
   }
   const title=cleanClinicalTitle(lessons[0].title);
-  visual ||= matchCuratedClassVisual(title,record.consolidated_notes+' '+context);
+  visual ||= matchCuratedClassVisual(title);
   const segmentCueCounts=lessons.map(lesson=>lesson.beats.length);
   const totalCues=segmentCueCounts.reduce((sum,count)=>sum+count,0);
   let modelShown=false;
@@ -348,10 +358,11 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
       const show=Boolean(visual&&!modelShown&&beat.use_model);
       if(show)modelShown=true;
       const activity=show?(beat.activity||(visual!.mode==='physiology_sim'?'Try adjusting one slider and watch how the result changes.':visual!.mode==='source_diagram'?'Look at how these structures connect in this diagram.':'Take a moment to look at '+String(visual!.title || lesson.title)+' while we connect it to this mechanism.')):'';
-      const sketch=beat.schema_steps.length>=3?beat.schema_steps:beat.notes.map(causalSketch).find(Boolean);
+      const isSequence=beat.schema_steps.length>=3;
+      const sketch=isSequence?beat.schema_steps:beat.notes.map(causalSketch).find(Boolean);
       return{id:record.id+'-lesson-'+index,mode:(show?visual!.mode:'whiteboard') as VisualCue['mode'],title:beat.subtopic||lesson.title,
         spoken_text:beat.speech+(activity?' '+activity:''),learning_activity:activity,steps:beat.notes,source_fact_ids:beat.fact_ids,
-        ...(sketch?{mechanism_flow_arrows:sketch}:{}),
+        ...(sketch?{mechanism_flow_arrows:sketch,mechanism_flow_kind:isSequence?'sequence' as const:'causal' as const}:{}),
         ...(options.question&&beat.speech.includes('?')&&index<totalCues-1?{reflection_pause_ms:4000}:{}),
         ...(show?{asset_url:typeof visual!.asset_url==='string'?visual!.asset_url:undefined,asset_urls:Array.isArray((visual as Record<string,unknown>).asset_urls)?((visual as Record<string,unknown>).asset_urls as unknown[]).filter((url):url is string=>typeof url==='string').slice(0,4):undefined,structure_id:typeof visual!.structure_id==='string'?visual!.structure_id:undefined}:{}),citations:refs.slice(0,4)};
     });

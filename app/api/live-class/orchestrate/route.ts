@@ -244,9 +244,18 @@ export async function POST(request:Request){
     }
     return NextResponse.json({ok:true,state:next,packet,lookahead,restoredVisual:restored,purge});
   }catch(error){
-    console.error('Live Class orchestration failed',error instanceof Error?error.message:'unknown');
+    const kinds=['provider_access','provider_rate_limited','lesson_validation','provider_unavailable'] as const;
+    const rawKind=(error as {failureKind?:unknown})?.failureKind;
+    const failureCode=kinds.includes(rawKind as typeof kinds[number])?rawKind as typeof kinds[number]:'provider_unavailable';
+    console.error('Live Class orchestration failed',{failureCode,errorType:error instanceof Error?error.name:'unknown'});
     const retryAfterMs=(error as {retryAfterMs?:unknown})?.retryAfterMs;
     const headers=typeof retryAfterMs==='number'&&retryAfterMs>0?{'retry-after':String(Math.ceil(retryAfterMs/1000))}:undefined;
-    return NextResponse.json({error:'The tutor could not prepare this explanation. Your lecture is saved; retry the lesson.',retryable:true},{status:503,headers});
+    const copy={
+      provider_access:'Tutor lesson providers could not authorize this request. Your lecture is saved; provider access needs to be checked before a retry can succeed.',
+      provider_rate_limited:'Tutor lesson providers are temporarily rate-limited. Your lecture is saved; wait for the retry window, then try again.',
+      lesson_validation:'The tutor’s draft did not pass LenxiQ’s medical/source checks, so it was not delivered. Your lecture is saved; please retry preparation later.',
+      provider_unavailable:'Tutor lesson providers are temporarily unavailable. Your lecture is saved; please retry preparation shortly.',
+    }[failureCode];
+    return NextResponse.json({error:copy,failureCode,retryable:failureCode==='provider_rate_limited'||failureCode==='provider_unavailable'}, {status:503,headers});
   }
 }

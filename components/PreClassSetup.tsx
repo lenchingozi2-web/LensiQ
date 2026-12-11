@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
+import Image from 'next/image';
 import JSZip from 'jszip';
 import { isLegacyWordDocument, isSupportedLectureFile, LECTURE_FILE_ACCEPT, normalizeLectureFileName } from '@/lib/curriculum/file-types';
 import type { MaterialProfile } from '@/lib/curriculum/material-profile';
 
 const MAX_FILES = 6;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+type ExtractedVisual = {pageNumber:number;imageNumber:number;width:number;height:number;url:string};
+type VisualStatus = 'complete'|'no_embedded_images'|'not_supported'|'failed';
 
 type PreClassSetupProps = {
   files: File[];
@@ -44,11 +47,15 @@ export default function PreClassSetup({
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [parsedProfileCount, setParsedProfileCount] = useState(0);
+  const [fileVisuals, setFileVisuals] = useState<Record<string,ExtractedVisual[]>>({});
+  const [fileVisualStatuses, setFileVisualStatuses] = useState<Record<string,VisualStatus>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadedUrlsRef = useRef(new Map<string, string>());
-  const uploadedPathsRef = useRef(new Map<string, string>());
+  const uploadedPathsRef = useRef(new Map<string, string[]>());
+  const removedPathsRef = useRef<string[]>([]);
   const uploadedMapUrlsRef = useRef(new Map<string, string>());
   const materialProfilesRef = useRef(new Map<string, MaterialProfile>());
+  const uploadedVisualsRef = useRef(new Map<string, ExtractedVisual[]>());
   const totalBytes = files.reduce((total, file) => total + file.size, 0);
 
   const publishUploadedUrls = () => {
@@ -57,7 +64,11 @@ export default function PreClassSetup({
     const keys = Array.from(uploadedUrlsRef.current.keys());
     const urls = keys.map((key) => uploadedUrlsRef.current.get(key) ?? '');
     const mapUrls = keys.map((key) => uploadedMapUrlsRef.current.get(key) ?? '');
-    const paths = keys.map((key) => uploadedPathsRef.current.get(key) ?? '');
+    const paths = Array.from(new Set([
+      ...keys.flatMap((key) => uploadedPathsRef.current.get(key) ?? []),
+      ...removedPathsRef.current,
+    ]));
+    const visuals = keys.flatMap((key) => (uploadedVisualsRef.current.get(key) ?? []).map(visual => ({...visual,sourceFileName:key.split(':')[0]})));
     onUploadedFileUrlsChange?.(urls);
     const profiles = keys
       .map((key) => materialProfilesRef.current.get(key))
@@ -65,15 +76,19 @@ export default function PreClassSetup({
     setParsedProfileCount(profiles.length);
     onMaterialProfilesChange?.(profiles);
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('lensiq:uploaded-materials', {
-      detail: { urls, mapUrls, paths, profiles },
+      detail: { urls, mapUrls, paths, profiles, visuals },
     }));
   };
   useEffect(() => {
     const clearMaterials = () => {
       uploadedUrlsRef.current.clear();
       uploadedPathsRef.current.clear();
+      removedPathsRef.current = [];
       uploadedMapUrlsRef.current.clear();
       materialProfilesRef.current.clear();
+      uploadedVisualsRef.current.clear();
+      setFileVisuals({});
+      setFileVisualStatuses({});
       setParsedProfileCount(0);
       onFilesChange([]);
       onUploadedFileUrlsChange?.([]);
@@ -168,9 +183,14 @@ export default function PreClassSetup({
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.signedUrl || !result.path) throw new Error(result.error || `Unable to parse ${file.name} for Live Class.`);
         uploadedUrlsRef.current.set(fileKey(file), result.signedUrl);
-        uploadedPathsRef.current.set(fileKey(file), result.path);
+        uploadedPathsRef.current.set(fileKey(file), Array.isArray(result.paths) ? result.paths.filter((path:unknown):path is string=>typeof path==='string') : [result.path]);
         if (typeof result.materialMapUrl === 'string') uploadedMapUrlsRef.current.set(fileKey(file), result.materialMapUrl);
         if (result.materialProfile) materialProfilesRef.current.set(fileKey(file), result.materialProfile as MaterialProfile);
+        const visuals = Array.isArray(result.visuals) ? result.visuals.filter((visual:unknown):visual is ExtractedVisual=>Boolean(visual&&typeof visual==='object'&&typeof (visual as ExtractedVisual).url==='string'&&typeof (visual as ExtractedVisual).pageNumber==='number'&&typeof (visual as ExtractedVisual).imageNumber==='number')) : [];
+        const visualStatus:VisualStatus=['complete','no_embedded_images','not_supported','failed'].includes(result.visualExtractionStatus)?result.visualExtractionStatus:'not_supported';
+        uploadedVisualsRef.current.set(fileKey(file),visuals);
+        setFileVisuals(previous=>({...previous,[fileKey(file)]:visuals}));
+        setFileVisualStatuses(previous=>({...previous,[fileKey(file)]:visualStatus}));
         uploadedFiles.push(file);
         setUploadProgress(Math.round(((index + 1) / newFiles.length) * 100));
       }
@@ -239,7 +259,53 @@ export default function PreClassSetup({
             <li key={fileKey(file)} className="flex w-full flex-col gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 py-3 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3">
               <span className="min-w-0 truncate font-bold text-white/80">{file.name}</span>
               <span className="shrink-0 font-semibold text-white/40">{formatMegabytes(file.size)}</span>
-              <button type="button" disabled={uploadProgress !== null} onClick={() => { uploadedUrlsRef.current.delete(fileKey(file)); uploadedMapUrlsRef.current.delete(fileKey(file)); uploadedPathsRef.current.delete(fileKey(file)); materialProfilesRef.current.delete(fileKey(file)); onFilesChange(files.filter((item) => item !== file)); publishUploadedUrls(); }} className="min-h-11 shrink-0 self-start px-2 text-left font-black text-rose-300 hover:underline disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto sm:text-right">Remove</button>
+              <button
+                type="button"
+                disabled={uploadProgress !== null}
+                onClick={() => {
+                  const key = fileKey(file);
+                  removedPathsRef.current.push(...(uploadedPathsRef.current.get(key) ?? []));
+                  uploadedUrlsRef.current.delete(key);
+                  uploadedMapUrlsRef.current.delete(key);
+                  uploadedPathsRef.current.delete(key);
+                  materialProfilesRef.current.delete(key);
+                  uploadedVisualsRef.current.delete(key);
+                  setFileVisuals((previous) => { const next = { ...previous }; delete next[key]; return next; });
+                  setFileVisualStatuses((previous) => { const next = { ...previous }; delete next[key]; return next; });
+                  onFilesChange(files.filter((item) => item !== file));
+                  publishUploadedUrls();
+                }}
+                className="min-h-11 shrink-0 self-start px-2 text-left font-black text-rose-300 hover:underline disabled:cursor-not-allowed disabled:opacity-50 sm:self-auto sm:text-right"
+              >
+                Remove
+              </button>
+              {fileVisualStatuses[fileKey(file)]==='failed'&&<p className="w-full text-xs font-semibold text-amber-200 sm:ml-auto sm:max-w-xs">Text is ready, but embedded figures could not be extracted. Try the Master Syllabus uploader for page-based figures.</p>}
+              {fileVisualStatuses[fileKey(file)]==='no_embedded_images'&&<p className="w-full text-xs font-semibold text-white/45 sm:ml-auto sm:max-w-xs">No embedded figures were found; text extraction succeeded.</p>}
+              {(fileVisuals[fileKey(file)]?.length || 0) > 0 && (
+                <div className="flex w-full flex-wrap gap-2 sm:ml-auto sm:w-auto">
+                  {fileVisuals[fileKey(file)]?.map((visual) => (
+                    <a
+                      key={`${visual.pageNumber}-${visual.imageNumber}`}
+                      href={visual.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="group rounded-lg border border-white/10 bg-black/20 p-1.5 text-center"
+                    >
+                      <span className="block text-[10px] font-bold text-white/65">Page {visual.pageNumber} · Figure {visual.imageNumber}</span>
+                      <span className="relative mt-1 block h-16 w-24 overflow-hidden rounded bg-white/5">
+                        <Image
+                          src={visual.url}
+                          alt={`${file.name}, embedded figure ${visual.imageNumber} from page ${visual.pageNumber}`}
+                          width={96}
+                          height={64}
+                          unoptimized
+                          className="h-full w-full object-contain"
+                        />
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              )}
             </li>
           ))}
         </ul>

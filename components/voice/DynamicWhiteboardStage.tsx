@@ -9,6 +9,23 @@ import type { VisualContext } from '@/lib/voice/live-class-visuals';
 
 type Existing=ComponentProps<typeof LiveClassVisualStage>;
 type Props=Existing&{cue:VisualCue|null;steps:string[];citations:Citation[];cueIndex?:number;cueCount?:number};
+function FlowDiagram({cue}:{cue:VisualCue}){
+  const labels=cue.mechanism_flow_arrows||[];
+  const causal=cue.mechanism_flow_kind==='causal'&&labels.length===3;
+  const nodes=causal?[labels[0],labels[2]]:labels;
+  return <figure className="mx-auto flex w-full max-w-2xl flex-col items-stretch" aria-label={causal?`Cause and effect: ${labels[0]} ${labels[1]} ${labels[2]}`:`Ordered process: ${nodes.join(' then ')}`}>
+    {nodes.map((label,index)=><div key={index} className="flex flex-col items-center">
+      <div className="w-full rounded-2xl border border-sky-200/35 bg-gradient-to-r from-sky-400/[.14] to-sky-300/[.06] px-4 py-3 shadow-lg sm:px-5 sm:py-4">
+        <span className="block text-[11px] font-black uppercase tracking-[.14em] text-sky-200">{causal?(index===0?'Cause':'Effect'):`Stage ${index+1}`}</span>
+        <span className="mt-1 block text-base font-bold leading-snug text-white sm:text-lg">{label}</span>
+      </div>
+      {index<nodes.length-1&&<div className="flex min-h-12 flex-col items-center justify-center py-1 text-center">
+        <svg className="h-7 w-7 shrink-0 text-sky-200" viewBox="0 0 28 28" aria-hidden="true"><path d="M14 2v19m-7-7 7 7 7-7" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+        <span className="max-w-full text-sm font-bold leading-snug text-amber-100 sm:text-base">{causal?labels[1]:'Next stage'}</span>
+      </div>}
+    </div>)}
+  </figure>;
+}
 export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,cueCount=0,...original}:Props){
   const boardRef=useRef<HTMLElement>(null);
   useEffect(()=>{const board=boardRef.current;if(board)board.scrollTop=0;},[cue?.id,steps.length]);
@@ -59,16 +76,9 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
       <p className="mt-3 text-sm leading-6 text-white/70">{cue.mode==='whiteboard_scratchpad'?'Answer to your question':'Key notes'}</p>
       <div className="mt-5 space-y-3" aria-live="polite">
         {cue.comparison_table&&<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{cue.comparison_table.columns.map((c,i)=><th key={i} className="p-2 text-amber-200">{c}</th>)}</tr></thead><tbody>{cue.comparison_table.rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} className="border-t border-white/10 p-2">{v}</td>)}</tr>)}</tbody></table></div>}
-        {Boolean(cue.mechanism_flow_arrows?.length)&&<div className="w-full max-w-5xl rounded-2xl border border-sky-200/20 bg-sky-400/[.06] p-2.5 sm:p-4" aria-label="Causal relationship sketch">
-          {cue.mechanism_flow_arrows?.length===3?<div className="flex w-full min-w-0 items-center justify-center gap-1 sm:gap-3">
-            <span className="min-w-0 flex-1 rounded-xl border border-sky-200/30 bg-sky-300/10 px-2 py-2 text-center text-[11px] font-semibold leading-snug text-sky-50 sm:px-4 sm:py-3 sm:text-sm">{cue.mechanism_flow_arrows[0]}</span>
-            <svg className="h-12 w-14 shrink-0 overflow-visible sm:h-16 sm:w-28" viewBox="0 0 144 64" role="img" aria-label={cue.mechanism_flow_arrows[1]}>
-              <defs><marker id={'arrow-'+cue.id} markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#7dd3fc" /></marker></defs>
-              <text x="72" y="18" textAnchor="middle" fill="#fde68a" fontSize="10" fontWeight="700">{cue.mechanism_flow_arrows[1]}</text>
-              <path d="M8 38 H132" stroke="#7dd3fc" strokeWidth="2" markerEnd={'url(#arrow-'+cue.id+')'} />
-            </svg>
-            <span className="min-w-0 flex-1 rounded-xl border border-sky-200/30 bg-sky-300/10 px-2 py-2 text-center text-[11px] font-semibold leading-snug text-sky-50 sm:px-4 sm:py-3 sm:text-sm">{cue.mechanism_flow_arrows[2]}</span>
-          </div>:<div className="grid w-full grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{cue.mechanism_flow_arrows?.map((label,index)=><div key={index} className="flex min-h-[3.5rem] min-w-0 items-start gap-2 rounded-xl border border-sky-200/25 bg-sky-300/[.07] px-2.5 py-2 sm:min-h-[4.25rem] sm:px-3 sm:py-3"><span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sky-300/15 text-[10px] font-black text-sky-100">{index+1}</span><span className="min-w-0 text-[11px] leading-snug text-sky-50 sm:text-sm">{label}</span></div>)}</div>}
+        {Boolean(cue.mechanism_flow_arrows?.length)&&<div className="w-full max-w-4xl rounded-2xl border border-sky-200/20 bg-sky-400/[.06] p-3 sm:p-5">
+          <p className="mb-3 text-xs font-black uppercase tracking-[.16em] text-sky-200">{cue.mechanism_flow_kind==='causal'?'Cause → mechanism → effect':'Process overview'}</p>
+          <FlowDiagram cue={cue}/>
         </div>}
         {!cue.comparison_table&&cue.steps.map((step,index)=>(
           <button type="button" key={index+'-'+step.slice(0,30)} onClick={()=>original.onConceptSelect?.(step,index)} className={'board-anchor block w-full rounded-r-xl border-l-2 px-4 py-3 text-left text-base leading-7 transition hover:bg-white/10 sm:text-xl '+(cue.steps.includes(step)?'border-amber-300 bg-amber-300/[.07] text-white':'border-white/15 bg-white/[.02] text-white/85')} aria-current={cue.steps.includes(step)?'step':undefined} aria-label={'Ask about '+step}>
