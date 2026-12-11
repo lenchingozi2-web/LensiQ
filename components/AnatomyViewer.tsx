@@ -72,7 +72,9 @@ function Model({ url, onStructureSelect, highlightStructure, highlightColor, vie
     const largestDimension = Math.max(size.x, size.y, size.z);
     if (Number.isFinite(largestDimension) && largestDimension > 0) {
       const center = bounds.getCenter(new THREE.Vector3());
-      const fitScale = 2.4 / largestDimension;
+      // Leave breathing room for the title and the floating control dock on
+      // narrow phone viewports; older 2.4-unit framing cropped tall models.
+      const fitScale = 1.85 / largestDimension;
       normalizedScene.scale.setScalar(fitScale);
       normalizedScene.position.copy(center).multiplyScalar(-fitScale);
       normalizedScene.updateMatrixWorld(true);
@@ -201,7 +203,7 @@ export default function AnatomyViewer({ modelUrl, onStructureSelect, highlightSt
         <color attach="background" args={['#080d16']} />
         <AnatomyModelErrorBoundary key={modelUrl + ':' + attempt} modelUrl={modelUrl} onFailure={markFailed}>
           <Suspense fallback={null}>
-            <Stage adjustCamera={1.2} environment="studio" intensity={0.8}>
+            <Stage adjustCamera={1.45} environment="studio" intensity={0.8}>
               <Model url={modelUrl} onStructureSelect={onStructureSelect} highlightStructure={highlightStructure} highlightColor={highlightColor} viewMode={viewMode} onReady={markReady} />
             </Stage>
           </Suspense>

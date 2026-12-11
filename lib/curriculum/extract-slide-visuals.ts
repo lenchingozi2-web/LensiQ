@@ -55,7 +55,7 @@ async function pdfVisuals(buffer:Buffer):Promise<ExtractedSlideVisual[]>{
       const operators=await page.getOperatorList();const candidates=new Map<string,{value:unknown;area:number}>();
       for(let i=0;i<operators.fnArray.length;i++){
         const op=operators.fnArray[i],arg=operators.argsArray[i]?.[0];
-        if(op!==pdfjs.OPS.paintImageXObject&&op!==pdfjs.OPS.paintInlineImageXObject)continue;
+        if(op!==pdfjs.OPS.paintImageXObject&&op!==pdfjs.OPS.paintInlineImageXObject&&op!==pdfjs.OPS.paintImageXObjectRepeat)continue;
         const key=typeof arg==='string'?arg:'inline-'+i;
         let value=arg;
         if(typeof arg==='string')value=page.objs.getData(arg);
@@ -87,7 +87,7 @@ async function pptxVisuals(buffer:Buffer):Promise<ExtractedSlideVisual[]>{
     const xml=await read(path),ids=[...xml.matchAll(/<a:blip\b[^>]*\br:embed=["']([^"']+)["']/g)].map(m=>m[1]);
     const links=relationships(await read(posix.join(posix.dirname(path),'_rels',posix.basename(path)+'.rels')),path);
     const candidates=await Promise.all([...new Set(ids)].slice(0,24).map(async id=>{
-      const target=links.get(id),file=target?zip.file(target):null;if(!file||! /\.(?:png|jpe?g|webp|gif|tiff?)$/i.test(target!))return null;
+      const target=links.get(id),file=target?zip.file(target):null;if(!file||! /\.(?:png|jpe?g|webp|gif|tiff?|svg)$/i.test(target!))return null;
       const size=(file as unknown as {_data?:{uncompressedSize?:number}})._data?.uncompressedSize;
       if(typeof size==='number'&&size>20*1024*1024)return null;
       try{const input=await file.async('nodebuffer');const normalized=await normalizeImage(input);return normalized?{...normalized,area:normalized.width*normalized.height}:null;}catch{return null;}

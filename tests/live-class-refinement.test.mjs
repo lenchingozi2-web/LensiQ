@@ -30,16 +30,21 @@ test('embedded PDF images and uploaded PPTX slide images become page-indexed tea
  const pdfImages=await extractSlideVisuals(pdf,'embedded-lecture-image.pdf');
  assert.equal(pdfImages.length,1);assert.equal(pdfImages[0].pageNumber,1);assert.equal(pdfImages[0].contentType,'image/webp');
  assert.deepEqual(await sharp(pdfImages[0].buffer).metadata().then(({width,height,format})=>({width,height,format})),{width:360,height:240,format:'webp'});
+ const repeatedPdf=await readFile(new URL('./fixtures/repeated-image.pdf',import.meta.url));
+ const repeatedImages=await extractSlideVisuals(repeatedPdf,'repeated-image.pdf');
+ assert.equal(repeatedImages.length,1);assert.equal(repeatedImages[0].pageNumber,1);assert.equal(repeatedImages[0].imageNumber,1);
  const png=await sharp({create:{width:300,height:180,channels:3,background:{r:35,g:125,b:165}}}).png().toBuffer();
+ const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="360" height="220"><rect width="360" height="220" fill="#1e5580"/><path d="M30 110h280" stroke="#fff" stroke-width="12"/></svg>');
  const deck=new JSZip();
  deck.file('ppt/presentation.xml','<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst><p:sldId id="1" r:id="rId1"/></p:sldIdLst></p:presentation>');
  deck.file('ppt/_rels/presentation.xml.rels','<Relationships><Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/></Relationships>');
- deck.file('ppt/slides/slide1.xml','<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><a:blip r:embed="rIdPicture"/><a:blip r:embed="rIdSecond"/></p:sld>');
- deck.file('ppt/slides/_rels/slide1.xml.rels','<Relationships><Relationship Id="rIdPicture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram.png"/><Relationship Id="rIdSecond" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram2.png"/></Relationships>');
+ deck.file('ppt/slides/slide1.xml','<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><a:blip r:embed="rIdPicture"/><a:blip r:embed="rIdSecond"/><a:blip r:embed="rIdSvg"/></p:sld>');
+ deck.file('ppt/slides/_rels/slide1.xml.rels','<Relationships><Relationship Id="rIdPicture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram.png"/><Relationship Id="rIdSecond" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram2.png"/><Relationship Id="rIdSvg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram.svg"/></Relationships>');
  deck.file('ppt/media/diagram.png',png);
  deck.file('ppt/media/diagram2.png',await sharp({create:{width:260,height:180,channels:3,background:{r:180,g:125,b:35}}}).png().toBuffer());
+ deck.file('ppt/media/diagram.svg',svg);
  const pptx=await extractSlideVisuals(await deck.generateAsync({type:'nodebuffer'}),'lecture.pptx');
- assert.equal(pptx.length,2);assert.deepEqual(pptx.map(({pageNumber,imageNumber})=>({pageNumber,imageNumber})),[{pageNumber:1,imageNumber:1},{pageNumber:1,imageNumber:2}]);assert.ok(pptx.every(image=>image.contentType==='image/webp'));
+ assert.equal(pptx.length,3);assert.deepEqual(pptx.map(({pageNumber,imageNumber})=>({pageNumber,imageNumber})),[{pageNumber:1,imageNumber:1},{pageNumber:1,imageNumber:2},{pageNumber:1,imageNumber:3}]);assert.ok(pptx.every(image=>image.contentType==='image/webp'));
 });
 test('teaching cues validate and retain a bounded HTTPS gallery of uploaded slide images',()=>{
  const id='image-gallery',urls=['https://storage.example/one.webp?token=one','https://storage.example/two.webp?token=two'];
@@ -73,6 +78,23 @@ test('lesson notes can drive a concrete cause-and-effect sketch without changing
  const {causalSketch}=await load('../lib/live-class/lesson-author.ts',{cleanClinicalTitle:value=>value,parseTeachingPacket:value=>value,teachingLines:()=>[],matchCuratedClassVisual:()=>null,parseRetryAfterMs:()=>null});
  assert.deepEqual(causalSketch('Membrane injury releases intracellular enzymes, which explains the rise in serum markers.'),['Membrane injury','releases','intracellular enzymes, which explains the rise in serum markers']);
  assert.equal(causalSketch('A source-qualified statement without a causal link.'),undefined);
+});
+test('lesson author validates complete process schema steps for any topic',async()=>{
+ const {validateAuthoredLesson,teachingSchema}=await load('../lib/live-class/lesson-author.ts',{teachingLines:()=>[],parseTeachingPacket:value=>value,cleanClinicalTitle:value=>value,parseRetryAfterMs:()=>null,matchCuratedClassVisual:()=>null});
+ const stages=['Exposure','Attachment','Colonisation','Tissue invasion','Host response','Clearance or persistence'];
+ const beat={subtopic:'Stages of infection',speech:'The organism first enters the host, attaches to tissue and establishes colonisation. It may then invade, provoke a host response, and be cleared or persist, depending on the pathogen and the person.',notes:['Exposure can progress through attachment and colonisation to invasion and host response.'],fact_ids:[],use_model:false,activity:'',schema_steps:stages};
+ const lesson=validateAuthoredLesson({title:'Infection process',beats:[beat,{...beat,subtopic:'Possible outcomes',schema_steps:[]}]},{title:'Infection process',consolidated_notes:'The full process has six stages.'});
+ assert.deepEqual(lesson.beats[0].schema_steps,stages);
+ const beatSchema=teachingSchema().properties.beats.items;assert.ok(beatSchema.required.includes('schema_steps'));assert.equal(beatSchema.properties.schema_steps.maxItems,10);
+});
+test('arbitrary authored process stages reach the whiteboard flow cue',async()=>{
+ const stages=['Exposure','Attachment','Colonisation','Tissue invasion','Host response'];
+ const {authorTeachingPacket}=await load('../lib/live-class/lesson-author.ts',{teachingLines:()=>['A pathogen moves through ordered stages before the host responds.'],parseTeachingPacket,cleanClinicalTitle:value=>value,parseRetryAfterMs:()=>null,matchCuratedClassVisual:()=>null});
+ const beat={subtopic:'Infection progression',speech:'The organism first enters the host and attaches to tissue. It then establishes colonisation, may invade deeper structures, and triggers a host response that can clear or contain the infection.',notes:['Infection advances through attachment, colonisation, tissue invasion, and host response.'],fact_ids:[0],use_model:false,activity:'',schema_steps:stages};
+ const plan={title:'Infection process',bank_question_id:'',beats:[beat,{...beat,subtopic:'Host response',schema_steps:[]} ]};
+ const fetcher=async()=>new Response(JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(plan)}]}}]}),{status:200,headers:{'content-type':'application/json'}});
+ const packet=await authorTeachingPacket('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222',1,{id:'33333333-3333-4333-8333-333333333333',title:'Infection process',consolidated_notes:'A pathogen moves through ordered stages before the host responds.'},{env:{GEMINI_API_KEY:'test'},fetcher});
+ assert.deepEqual(packet.visual_cues[0].mechanism_flow_arrows,stages);
 });
 test('course-only questions use medical knowledge while uploaded classes retain evidence grounding and ownership',async()=>{
  for(const mode of ['course','uploaded']){
