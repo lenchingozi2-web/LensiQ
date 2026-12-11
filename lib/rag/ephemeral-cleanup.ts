@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 const BUCKET='study-documents';
+const EXTRACTION_VERSION=2;
 type CleanupOutcome={syllabusId:string;deletedFiles:number;purged:true};
 function errorIf(error:{message:string}|null,stage:string):void{
   if(error)throw new Error(stage+': '+error.message);
@@ -8,6 +9,10 @@ function errorIf(error:{message:string}|null,stage:string):void{
 function validPath(path:string,userId:string,syllabusId:string):boolean{
   const prefix=userId+'/'+syllabusId+'/';
   return path.startsWith(prefix) && /^[a-f0-9-]{36}\.(?:pdf|doc|docx|pptx|txt)$/i.test(path.slice(prefix.length));
+}
+function validVisualPath(path:string,userId:string,syllabusId:string):boolean{
+  return path.startsWith(`${userId}/${syllabusId}/visuals/`)&&
+    /^[a-f0-9-]{36}\/page-\d{4}-image-\d{2}\.webp$/i.test(path.slice(`${userId}/${syllabusId}/visuals/`.length));
 }
 /** All deletes are via the Storage API, never direct SQL on storage.objects.
  * A failed delete leaves 'purging' state for safe retry during the next sweep. */
@@ -23,8 +28,14 @@ export async function purgeSyllabusMaterials(admin:SupabaseClient,userId:string,
   const {data:documents,error:docsError}=await admin.from('study_documents')
     .select('storage_path').eq('syllabus_id',syllabusId).eq('user_id',userId);
   errorIf(docsError,'Read tracked documents');
-  const paths=[...new Set((documents||[]).map(doc=>String(doc.storage_path)).filter(path=>validPath(path,userId,syllabusId)))];
-  if(paths.length!==(documents||[]).filter(doc=>doc.storage_path).length)throw new Error('Unsafe or untracked source path detected; refusing partial wipe');
+  const {data:extractions,error:visualError}=await admin.from('study_document_extractions').select('extraction_json')
+    .eq('syllabus_id',syllabusId).eq('user_id',userId);
+  errorIf(visualError,'Read retained lecture visuals');
+  const sourcePaths=(documents||[]).map(doc=>String(doc.storage_path));
+  const visualPaths=(extractions||[]).flatMap(row=>Array.isArray(row.extraction_json?.visuals)?row.extraction_json.visuals.map((item:{path?:unknown})=>String(item?.path||'')):[]);
+  if(sourcePaths.some(path=>!validPath(path,userId,syllabusId))||visualPaths.some(path=>!validVisualPath(path,userId,syllabusId)))
+    throw new Error('Unsafe or untracked source or visual path detected; refusing partial wipe');
+  const paths=[...new Set([...sourcePaths,...visualPaths])];
   // All file objects must be removed before the quota and index are reset.
   for(let i=0;i<paths.length;i+=50){
     const {error}=await admin.storage.from(BUCKET).remove(paths.slice(i,i+50));
@@ -73,9 +84,16 @@ export async function purgeRawFilesAfterCompile(admin:SupabaseClient,userId:stri
     const {error:removeError}=await admin.storage.from(BUCKET).remove(paths.slice(i,i+50));
     errorIf(removeError,'Delete compiled source file');
   }
-  const {error:extractionError}=await admin.from('study_document_extractions').delete()
+  const {data:extractions,error:extractionReadError}=await admin.from('study_document_extractions').select('document_id,extraction_json')
     .eq('syllabus_id',syllabusId).eq('user_id',userId);
-  errorIf(extractionError,'Delete compiled source extraction cache');
+  errorIf(extractionReadError,'Read compiled source extraction cache');
+  for(const extraction of extractions||[]){
+    const visuals=Array.isArray(extraction.extraction_json?.visuals)?extraction.extraction_json.visuals:[];
+    if(visuals.some((item:{path?:unknown})=>!validVisualPath(String(item?.path||''),userId,syllabusId)))throw new Error('Invalid extracted visual path');
+    const {error:updateError}=await admin.from('study_document_extractions').update({extraction_json:{version:EXTRACTION_VERSION,visuals,visualsVersion:1}})
+      .eq('document_id',extraction.document_id).eq('syllabus_id',syllabusId).eq('user_id',userId);
+    errorIf(updateError,'Retain extracted class visuals');
+  }
   for(const doc of docs||[]){
     const {error:updateError}=await admin.from('study_documents').update({status:'removed',actual_size_bytes:0})
       .eq('id',doc.id).eq('user_id',userId);

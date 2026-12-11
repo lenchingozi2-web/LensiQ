@@ -5,6 +5,7 @@ import { processSyllabus } from './process-syllabus';
 import { compileConceptEmbeddings } from './concept-embeddings';
 import {authorDirectTeachingSegment,authorTeachingPacket,cachedLesson} from '@/lib/live-class/lesson-author';
 import { matchCuratedClassVisual } from '@/lib/live-class/model-matcher';
+import {extractSlideVisuals} from '@/lib/curriculum/extract-slide-visuals';
 
 const PAGE = 32;
 const PARSER_VERSION = 5;
@@ -58,21 +59,37 @@ export async function compileStep(userId:string, syllabusId:string, action:strin
     const concept=found.data!;
     const citations=Array.isArray(concept.source_citations_json)?concept.source_citations_json:[];
     const pageCitation=citations.find((citation:unknown)=>citation&&typeof citation==='object'&&typeof (citation as Record<string,unknown>).file_name==='string'&&typeof (citation as Record<string,unknown>).page_number==='number') as {file_name:string;page_number:number}|undefined;
-    const curated=matchCuratedClassVisual(concept.title,concept.consolidated_notes);
-    if(!curated&&pageCitation&&/\.pdf$/i.test(pageCitation.file_name)){
-      const source=await db.from('study_documents').select('storage_path,original_name').eq('syllabus_id',syllabusId).eq('user_id',userId).eq('original_name',pageCitation.file_name).maybeSingle();
+    if(pageCitation&&/\.(?:pdf|pptx)$/i.test(pageCitation.file_name)){
+      const source=await db.from('study_documents').select('id,original_name').eq('syllabus_id',syllabusId).eq('user_id',userId).eq('original_name',pageCitation.file_name).order('created_at').limit(10);
       check(source.error);
-      if(source.data?.storage_path){
-        const signed=await db.storage.from('study-documents').createSignedUrl(source.data.storage_path,3600);
-        check(signed.error);
-        if(signed.data?.signedUrl)concept.visual_spec_json={...(concept.visual_spec_json||{}),mode:'source_diagram',asset_url:signed.data.signedUrl+'#page='+pageCitation.page_number,title:source.data.original_name+' · page '+pageCitation.page_number};
+      for(const document of source.data||[]){
+        const cachedVisuals=await db.from('study_document_extractions').select('extraction_json').eq('document_id',document.id).eq('syllabus_id',syllabusId).eq('user_id',userId).maybeSingle();
+        check(cachedVisuals.error);
+        const visuals=((cachedVisuals.data?.extraction_json?.visuals||[]) as Array<{pageNumber?:number;imageNumber?:number;path?:string}>)
+          .filter(item=>item.pageNumber===pageCitation.page_number&&typeof item.path==='string').sort((a,b)=>(a.imageNumber||0)-(b.imageNumber||0));
+        if(!visuals.length)continue;
+        const urls:string[]=[],paths:string[]=[];
+        for(const visual of visuals){
+          const signed=await db.storage.from('study-documents').createSignedUrl(visual.path!,3600);
+          check(signed.error);if(signed.data?.signedUrl){urls.push(signed.data.signedUrl);paths.push(visual.path!);}
+        }
+        if(urls.length){
+          concept.visual_spec_json={...(concept.visual_spec_json||{}),mode:'source_diagram',asset_path:paths[0],asset_paths:paths,asset_url:urls[0],asset_urls:urls,title:document.original_name+' · page '+pageCitation.page_number};
+          break;
+        }
       }
     }
     const direct=process.env.NEXT_PUBLIC_LIVE_CLASS_TRANSPORT!=='livekit';
     const authored=direct?await authorDirectTeachingSegment(syllabusId,syllabusId,1,concept,0,{signal}):null;
     const packet=authored?.packet??await authorTeachingPacket(syllabusId,syllabusId,1,concept,{signal});
     const latest=await db.from('syllabus_concept_nodes').select('visual_spec_json').match(scope).eq('id',itemId).single();check(latest.error);
-    check((await db.from('syllabus_concept_nodes').update({visual_spec_json:{...latest.data!.visual_spec_json,...(authored?{authoredSegments:{...latest.data!.visual_spec_json?.authoredSegments,0:authored.cached}}:{authored:cachedLesson(packet,concept)})}}).match(scope).eq('id',itemId)).error);
+    const persistedVisual={...latest.data!.visual_spec_json};
+    if(concept.visual_spec_json?.mode==='source_diagram'&&typeof concept.visual_spec_json.asset_path==='string'){
+      persistedVisual.mode='source_diagram';persistedVisual.asset_path=concept.visual_spec_json.asset_path;persistedVisual.asset_paths=concept.visual_spec_json.asset_paths;
+      persistedVisual.title=concept.visual_spec_json.title;delete persistedVisual.asset_url;
+      delete persistedVisual.asset_urls;
+    }
+    check((await db.from('syllabus_concept_nodes').update({visual_spec_json:{...persistedVisual,...(authored?{authoredSegments:{...latest.data!.visual_spec_json?.authoredSegments,0:authored.cached}}:{authored:cachedLesson(packet,concept)})}}).match(scope).eq('id',itemId)).error);
     return{done:true,teachingReady:true};
   }
   if(action==='node'){
@@ -115,12 +132,27 @@ export async function compileStep(userId:string, syllabusId:string, action:strin
   check(cached.error);
   let extracted=typeof cached.data?.extraction_json?.text==='string'&&cached.data?.parser_version===EXTRACTION_VERSION
     ?cached.data.extraction_json.text:'';
-  if(!extracted){
+  let visualRecords=Array.isArray(cached.data?.extraction_json?.visuals)?cached.data.extraction_json.visuals as Array<{pageNumber:number;imageNumber:number;path:string;width:number;height:number}>:[];
+  const visualIndexReady=cached.data?.extraction_json?.visualsVersion===1;
+  const needsVisuals=/\.(?:pdf|pptx)$/i.test(doc.original_name)&&!visualIndexReady;
+  if(!extracted||needsVisuals){
     const download=await db.storage.from('study-documents').download(doc.storage_path);
     check(download.error);
-    extracted=await extractUploadedDocumentText(new Uint8Array(await download.data!.arrayBuffer()),doc.original_name);
+    const sourceBuffer=Buffer.from(await download.data!.arrayBuffer());
+    if(!extracted)extracted=await extractUploadedDocumentText(new Uint8Array(sourceBuffer),doc.original_name);
+    if(needsVisuals){
+      const extractedVisuals=await extractSlideVisuals(sourceBuffer,doc.original_name);
+      visualRecords=[];
+      for(const visual of extractedVisuals){
+        signal.throwIfAborted();
+        const path=`${userId}/${syllabusId}/visuals/${doc.id}/page-${String(visual.pageNumber).padStart(4,'0')}-image-${String(visual.imageNumber).padStart(2,'0')}.webp`;
+        const stored=await db.storage.from('study-documents').upload(path,visual.buffer,{contentType:visual.contentType,upsert:true,cacheControl:'3600'});
+        check(stored.error);
+        visualRecords.push({pageNumber:visual.pageNumber,imageNumber:visual.imageNumber,path,width:visual.width,height:visual.height});
+      }
+    }
     const saved=await db.from('study_document_extractions').upsert({document_id:doc.id,syllabus_id:syllabusId,user_id:userId,
-      parser_version:EXTRACTION_VERSION,extraction_json:{version:EXTRACTION_VERSION,text:extracted},extracted_at:new Date().toISOString()},{onConflict:'document_id'});
+      parser_version:EXTRACTION_VERSION,extraction_json:{version:EXTRACTION_VERSION,text:extracted,visuals:visualRecords,visualsVersion:1},extracted_at:new Date().toISOString()},{onConflict:'document_id'});
     check(saved.error);
   }
   const parsed=parseExtractedDocumentText(extracted,doc.id,doc.original_name,legacy);

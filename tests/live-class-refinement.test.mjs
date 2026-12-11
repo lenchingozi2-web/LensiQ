@@ -23,6 +23,29 @@ test('wrapped PDF sentences join only within the same cited page and retain inde
  const source=[fact('Endothelial gaps allow protein-rich fluid to escape from the circulation into'),fact('the surrounding tissue, producing inflammatory oedema.'),fact('• Independent bullet'),{...fact('another page must remain separate'),pageNumber:4}];
  const output=stitchWrappedFacts(source);assert.equal(output.length,3);assert.match(output[0].text,/into the surrounding/);assert.equal(source[0].text.endsWith('into'),true);assert.equal(output[0].pageNumber,3);
 });
+test('embedded PDF images and uploaded PPTX slide images become page-indexed teaching visuals',async()=>{
+ const {extractSlideVisuals}=await import('../lib/curriculum/extract-slide-visuals.ts');
+ const sharp=(await import('sharp')).default,JSZip=(await import('jszip')).default;
+ const pdf=await readFile(new URL('./fixtures/embedded-lecture-image.pdf',import.meta.url));
+ const pdfImages=await extractSlideVisuals(pdf,'embedded-lecture-image.pdf');
+ assert.equal(pdfImages.length,1);assert.equal(pdfImages[0].pageNumber,1);assert.equal(pdfImages[0].contentType,'image/webp');
+ assert.deepEqual(await sharp(pdfImages[0].buffer).metadata().then(({width,height,format})=>({width,height,format})),{width:360,height:240,format:'webp'});
+ const png=await sharp({create:{width:300,height:180,channels:3,background:{r:35,g:125,b:165}}}).png().toBuffer();
+ const deck=new JSZip();
+ deck.file('ppt/presentation.xml','<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst><p:sldId id="1" r:id="rId1"/></p:sldIdLst></p:presentation>');
+ deck.file('ppt/_rels/presentation.xml.rels','<Relationships><Relationship Id="rId1" Type="slide" Target="slides/slide1.xml"/></Relationships>');
+ deck.file('ppt/slides/slide1.xml','<p:sld xmlns:p="p" xmlns:a="a" xmlns:r="r"><a:blip r:embed="rIdPicture"/><a:blip r:embed="rIdSecond"/></p:sld>');
+ deck.file('ppt/slides/_rels/slide1.xml.rels','<Relationships><Relationship Id="rIdPicture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram.png"/><Relationship Id="rIdSecond" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/diagram2.png"/></Relationships>');
+ deck.file('ppt/media/diagram.png',png);
+ deck.file('ppt/media/diagram2.png',await sharp({create:{width:260,height:180,channels:3,background:{r:180,g:125,b:35}}}).png().toBuffer());
+ const pptx=await extractSlideVisuals(await deck.generateAsync({type:'nodebuffer'}),'lecture.pptx');
+ assert.equal(pptx.length,2);assert.deepEqual(pptx.map(({pageNumber,imageNumber})=>({pageNumber,imageNumber})),[{pageNumber:1,imageNumber:1},{pageNumber:1,imageNumber:2}]);assert.ok(pptx.every(image=>image.contentType==='image/webp'));
+});
+test('teaching cues validate and retain a bounded HTTPS gallery of uploaded slide images',()=>{
+ const id='image-gallery',urls=['https://storage.example/one.webp?token=one','https://storage.example/two.webp?token=two'];
+ const cue=parseTeachingPacket({type:'TEACHING_PACKET',session_id:'11111111-1111-4111-8111-111111111111',syllabus_id:'22222222-2222-4222-8222-222222222222',state_version:1,concept_node_id:'33333333-3333-4333-8333-333333333333',title:'Lecture images',visual_cues:[{id,mode:'source_diagram',title:'Lecture page',spoken_text:'Compare these images.',steps:[],asset_url:urls[0],asset_urls:urls,citations:[]}]}).visual_cues[0];
+ assert.deepEqual(cue.asset_urls,urls);assert.throws(()=>parseTeachingPacket({type:'TEACHING_PACKET',session_id:'11111111-1111-4111-8111-111111111111',syllabus_id:'22222222-2222-4222-8222-222222222222',state_version:1,concept_node_id:'33333333-3333-4333-8333-333333333333',title:'Unsafe',visual_cues:[{id,mode:'source_diagram',title:'bad',spoken_text:'bad',steps:[],asset_urls:['javascript:alert(1)'],citations:[]}]}),/Unsafe visual asset URL/);
+});
 test('verified relevant 3D models take priority over competing simulation presets',async()=>{
  const assets=await load('../lib/voice/live-class-visuals.ts');
  const catalog=(await load('../lib/voice/live-class-model-catalog.ts',assets)).LIVE_CLASS_MODEL_CATALOG;
@@ -45,6 +68,11 @@ test('an approved model cannot be narrated without exactly one displayed visual 
  ]};
  assert.equal(validateAuthoredLesson(plan,record,null,true).beats.filter(beat=>beat.use_model).length,1);
  assert.throws(()=>validateAuthoredLesson({...plan,beats:plan.beats.map(beat=>({...beat,use_model:false}))},record,null,true),/exactly one relevant teaching beat/);
+});
+test('lesson notes can drive a concrete cause-and-effect sketch without changing the spoken explanation',async()=>{
+ const {causalSketch}=await load('../lib/live-class/lesson-author.ts',{cleanClinicalTitle:value=>value,parseTeachingPacket:value=>value,teachingLines:()=>[],matchCuratedClassVisual:()=>null,parseRetryAfterMs:()=>null});
+ assert.deepEqual(causalSketch('Membrane injury releases intracellular enzymes, which explains the rise in serum markers.'),['Membrane injury','releases','intracellular enzymes, which explains the rise in serum markers']);
+ assert.equal(causalSketch('A source-qualified statement without a causal link.'),undefined);
 });
 test('course-only questions use medical knowledge while uploaded classes retain evidence grounding and ownership',async()=>{
  for(const mode of ['course','uploaded']){

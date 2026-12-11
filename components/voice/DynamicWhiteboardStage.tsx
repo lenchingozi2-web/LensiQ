@@ -13,6 +13,7 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
   const boardRef=useRef<HTMLElement>(null);
   useEffect(()=>{const board=boardRef.current;if(board)board.scrollTop=0;},[cue?.id,steps.length]);
   if(!cue)return <LiveClassVisualStage {...original}/>;
+  const sourceAssets=[...new Set((cue.asset_urls?.length?cue.asset_urls:[cue.asset_url]).filter((url):url is string=>typeof url==='string'&&/^https:\/\//i.test(url)))].slice(0,4);
   if(cue.mode==='anatomy_3d'&&cue.asset_url&&getLiveClassModelCatalogEntry(cue.asset_url)){
     const context:VisualContext={type:'model',modelUrl:cue.asset_url,title:cue.title,structureId:original.selectedStructure||cue.structure_id};
     return <LiveClassVisualStage {...original} visualContext={context}/>;
@@ -33,14 +34,17 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
     const context:VisualContext={type:'simulation',preset:cue.structure_id as PhysiologyPreset,title:cue.title};
     return <LiveClassVisualStage {...original} visualContext={context}/>;
   }
-  if(cue.mode==='source_diagram'&&cue.asset_url&&/^https:\/\//i.test(cue.asset_url)){
+  if(cue.mode==='source_diagram'&&sourceAssets.length){
     return <div className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-auto bg-[#070b13] p-8" aria-label={cue.title}>
       {/* Signed, user-owned study diagrams are displayed only after validated server-side cue selection. */}
-      {/\.pdf(?:[?#]|$)/i.test(cue.asset_url)&&<iframe title={cue.title} src={cue.asset_url} className="h-[75dvh] w-full max-w-5xl rounded-xl border border-white/10 bg-white" />}
-      {!/\.pdf(?:[?#]|$)/i.test(cue.asset_url)&&<>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={cue.asset_url} alt={cue.title} className="max-h-[75dvh] max-w-full rounded-xl object-contain" />
-      </>}
+      <div className={`grid w-full max-w-6xl gap-4 ${sourceAssets.length>1?'grid-cols-1 md:grid-cols-2':'grid-cols-1'}`}>
+        {sourceAssets.map((url,index)=>/\.pdf(?:[?#]|$)/i.test(url)
+          ?<iframe key={url} title={`${cue.title} — page ${index+1}`} src={url} className="h-[75dvh] w-full rounded-xl border border-white/10 bg-white" />
+          :<div key={url} className="flex min-h-0 items-center justify-center rounded-xl border border-white/10 bg-black/20 p-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={url} alt={`${cue.title} — extracted image ${index+1}`} className="max-h-[68dvh] max-w-full rounded-lg object-contain" />
+          </div>)}
+      </div>
       <p className="text-sm font-bold text-white/75">{cue.title}</p>
     </div>;
   }
@@ -55,8 +59,16 @@ export default function DynamicWhiteboardStage({cue,steps,citations,cueIndex=0,c
       <p className="mt-3 text-sm leading-6 text-white/70">{cue.mode==='whiteboard_scratchpad'?'Answer to your question':'Key notes'}</p>
       <div className="mt-5 space-y-3" aria-live="polite">
         {cue.comparison_table&&<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr>{cue.comparison_table.columns.map((c,i)=><th key={i} className="p-2 text-amber-200">{c}</th>)}</tr></thead><tbody>{cue.comparison_table.rows.map((r,i)=><tr key={i}>{r.map((v,j)=><td key={j} className="border-t border-white/10 p-2">{v}</td>)}</tr>)}</tbody></table></div>}
-        {Boolean(cue.mechanism_flow_arrows?.length)&&<div className="flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-sky-200/20 bg-sky-400/[.06] p-4 text-center" aria-label="Causal relationship sketch">
-          {cue.mechanism_flow_arrows?.map((label,index)=><span key={index} className={index%2===0?'rounded-xl border border-sky-200/30 bg-sky-300/10 px-4 py-3 text-sm font-semibold text-sky-50':'px-1 text-xs font-bold uppercase tracking-wide text-amber-200'}>{label}{index<cue.mechanism_flow_arrows!.length-1&&<span aria-hidden="true" className="ml-2 text-lg text-sky-200">→</span>}</span>)}
+        {Boolean(cue.mechanism_flow_arrows?.length)&&<div className="overflow-x-auto rounded-2xl border border-sky-200/20 bg-sky-400/[.06] p-4" aria-label="Causal relationship sketch">
+          {cue.mechanism_flow_arrows?.length===3?<div className="flex min-w-[520px] items-center justify-center gap-3">
+            <span className="max-w-[190px] rounded-xl border border-sky-200/30 bg-sky-300/10 px-4 py-3 text-center text-sm font-semibold text-sky-50">{cue.mechanism_flow_arrows[0]}</span>
+            <svg className="h-16 w-36 shrink-0 overflow-visible" viewBox="0 0 144 64" role="img" aria-label={cue.mechanism_flow_arrows[1]}>
+              <defs><marker id={'arrow-'+cue.id} markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#7dd3fc" /></marker></defs>
+              <text x="72" y="18" textAnchor="middle" fill="#fde68a" fontSize="10" fontWeight="700">{cue.mechanism_flow_arrows[1]}</text>
+              <path d="M8 38 H132" stroke="#7dd3fc" strokeWidth="2" markerEnd={'url(#arrow-'+cue.id+')'} />
+            </svg>
+            <span className="max-w-[190px] rounded-xl border border-sky-200/30 bg-sky-300/10 px-4 py-3 text-center text-sm font-semibold text-sky-50">{cue.mechanism_flow_arrows[2]}</span>
+          </div>:<div className="flex min-w-max items-center justify-center gap-2 text-sm text-sky-50">{cue.mechanism_flow_arrows?.map((label,index)=><span key={index}>{label}{index<cue.mechanism_flow_arrows!.length-1&&<span aria-hidden="true" className="ml-2 text-lg text-sky-200">→</span>}</span>)}</div>}
         </div>}
         {!cue.comparison_table&&cue.steps.map((step,index)=>(
           <button type="button" key={index+'-'+step.slice(0,30)} onClick={()=>original.onConceptSelect?.(step,index)} className={'board-anchor block w-full rounded-r-xl border-l-2 px-4 py-3 text-left text-base leading-7 transition hover:bg-white/10 sm:text-xl '+(cue.steps.includes(step)?'border-amber-300 bg-amber-300/[.07] text-white':'border-white/15 bg-white/[.02] text-white/85')} aria-current={cue.steps.includes(step)?'step':undefined} aria-label={'Ask about '+step}>

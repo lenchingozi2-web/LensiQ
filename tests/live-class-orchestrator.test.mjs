@@ -108,7 +108,7 @@ function mockCleanupClient(failStorage=false){
   const state={
     syllabi:[{id:a,user_id:c,session_id:b,status:'ready',reserved_bytes:123,used_bytes:123,active_generation:1}],
     documents:[{id:'d',user_id:c,syllabus_id:a,status:'uploaded',storage_path:c+'/'+a+'/'+b+'.pdf'}],
-    extractions:[{document_id:'d',user_id:c,syllabus_id:a,extraction_json:{text:'private source text'}}],
+    extractions:[{document_id:'d',user_id:c,syllabus_id:a,extraction_json:{text:'private source text',visuals:[{pageNumber:1,imageNumber:1,path:c+'/'+a+'/visuals/'+b+'/page-0001-image-01.webp'}],visualsVersion:1}}],
     nodes:[{syllabus_id:a,user_id:c}],chunks:[{syllabus_id:a,user_id:c}],
     lessons:[{syllabus_id:a,user_id:c,visual_stack_json:['fixture source text'],session_memory_json:{recent_questions:['sensitive question'],taught_titles:['topic']},delivered_checkpoint_json:{spoken_checkpoint:'sensitive sentence'}}],removed:[],
   };
@@ -140,8 +140,8 @@ function mockCleanupClient(failStorage=false){
 test('class completion permanently wipes raw files, vectors, notes and releases byte quotas',async()=>{
   const {client,state}=mockCleanupClient();
   const result=await purgeSessionMaterialsOnEnd(client,c,b);
-  assert.equal(result.length,1);assert.equal(result[0].deletedFiles,1);
-  assert.equal(state.removed.length,1);assert.equal(state.chunks.length,0);
+  assert.equal(result.length,1);assert.equal(result[0].deletedFiles,2);
+  assert.equal(state.removed.length,2);assert.equal(state.chunks.length,0);
   assert.equal(state.nodes.length,0);assert.equal(state.documents.length,0);assert.deepEqual(state.lessons[0].visual_stack_json,[]);
   assert.deepEqual(state.lessons[0].session_memory_json,{recent_questions:[],taught_titles:[]});assert.equal(state.lessons[0].delivered_checkpoint_json,null);
   assert.equal(state.syllabi[0].status,'purged');assert.equal(state.syllabi[0].used_bytes,0);
@@ -154,10 +154,12 @@ test('failed Storage deletion does not falsely clear syllabus quotas or heavy ve
   assert.equal(state.syllabi[0].used_bytes,123);
   assert.equal(state.chunks.length,1);
 });
-test('purging compiled binaries also purges persisted extracted source text',async()=>{
+test('purging compiled binaries clears source text but keeps derived class visuals until session end',async()=>{
   const {client,state}=mockCleanupClient();
   assert.equal(await purgeRawFilesAfterCompile(client,c,a),1);
-  assert.equal(state.extractions.length,0);assert.equal(state.documents[0].status,'removed');
+  assert.equal(state.extractions.length,1);assert.equal(state.extractions[0].extraction_json.text,undefined);
+  assert.equal(state.extractions[0].extraction_json.visuals[0].path,c+'/'+a+'/visuals/'+b+'/page-0001-image-01.webp');
+  assert.equal(state.documents[0].status,'removed');
   assert.equal(state.syllabi[0].used_bytes,0);assert.equal(state.syllabi[0].reserved_bytes,0);
 });
 test('worker and purge SQL schema protect session-scoped lookup and in-flight writes',async()=>{

@@ -229,8 +229,8 @@ function typedClinicalQuantities(text:string):string[]{
   for(const match of text.matchAll(age))if(match[1])add(match[1]);
   return [...found];
 }
-function causalSketch(note:string):string[]|undefined{
-  const match=note.match(/^(.{8,100}?)\s+(causes?|leads? to|results? in|produces?|therefore|so that)\s+(.{8,140}?)(?:[.;]|$)/i);
+export function causalSketch(note:string):string[]|undefined{
+  const match=note.match(/^(.{8,100}?)\s+(causes?|leads? to|results? in|produces?|releases?|triggers?|activates?|inhibits?|blocks?|prevents?|reduces?|increases?|therefore|so that|which)\s+(.{8,140}?)(?:[.;]|$)/i);
   return match?[match[1].trim(),match[2].trim(),match[3].trim()]:undefined;
 }
 export function validateAuthoredLesson(raw:unknown,record:ConceptRecord,question?:BankQuestion|null,requireVisual=false):{title:string;beats:Array<{subtopic:string;speech:string;notes:string[];fact_ids:number[];use_model:boolean;activity:string}>}{
@@ -349,7 +349,7 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
         spoken_text:beat.speech+(activity?' '+activity:''),learning_activity:activity,steps:beat.notes,source_fact_ids:beat.fact_ids,
         ...(sketch?{mechanism_flow_arrows:sketch}:{}),
         ...(options.question&&beat.speech.includes('?')&&index<totalCues-1?{reflection_pause_ms:4000}:{}),
-        ...(show?{asset_url:typeof visual!.asset_url==='string'?visual!.asset_url:undefined,structure_id:typeof visual!.structure_id==='string'?visual!.structure_id:undefined}:{}),citations:refs.slice(0,4)};
+        ...(show?{asset_url:typeof visual!.asset_url==='string'?visual!.asset_url:undefined,asset_urls:Array.isArray((visual as Record<string,unknown>).asset_urls)?((visual as Record<string,unknown>).asset_urls as unknown[]).filter((url):url is string=>typeof url==='string').slice(0,4):undefined,structure_id:typeof visual!.structure_id==='string'?visual!.structure_id:undefined}:{}),citations:refs.slice(0,4)};
     });
   });
   // Expose only authored speech/notes. Raw source remains server-side in the cited index.

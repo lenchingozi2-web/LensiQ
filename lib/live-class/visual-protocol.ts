@@ -14,6 +14,7 @@ export type VisualCue = {
   mechanism_flow_arrows?: string[];
   high_yield_pearl?: string;
   asset_url?: string;
+  asset_urls?: string[];
   structure_id?: string;
   camera?: { target?: string; distance?: number };
   citations: Citation[];
@@ -64,6 +65,8 @@ export function parseVisualCue(raw: unknown): VisualCue {
     const url = new URL(asset);
     if (url.protocol !== 'https:') throw new Error('Unsafe visual asset URL');
   }
+  const assets=safeStringArray(v.asset_urls,4,1200);
+  if(assets.some(asset=>{try{return new URL(asset).protocol!=='https:';}catch{return true;}}))throw new Error('Unsafe visual asset URL');
   const table=v.comparison_table;
   let comparison_table: VisualCue['comparison_table'];
   if (table && typeof table==='object') {
@@ -82,6 +85,7 @@ export function parseVisualCue(raw: unknown): VisualCue {
     mechanism_flow_arrows:safeStringArray(v.mechanism_flow_arrows,30,240),
     high_yield_pearl:safeText(v.high_yield_pearl,500)||undefined,
     asset_url:asset||undefined,
+    asset_urls:assets.length?assets:undefined,
     structure_id:safeText(v.structure_id,120)||undefined,
     camera:c?{target:safeText(c.target,120)||undefined,distance:typeof c.distance==='number'&&Number.isFinite(c.distance)?c.distance:undefined}:undefined,
     citations };
