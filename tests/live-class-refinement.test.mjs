@@ -32,6 +32,20 @@ test('verified relevant 3D models take priority over competing simulation preset
  assert.equal(model.mode,'anatomy_3d');assert.ok(catalog.some(asset=>asset.modelUrl===model.asset_url));
  assert.equal(matchCuratedClassVisual('A completely unrelated concept'),null);
 });
+test('an approved model cannot be narrated without exactly one displayed visual checkpoint',async()=>{
+ const source=['A causes B.','B explains C.'];
+ const {validateAuthoredLesson}=await load('../lib/live-class/lesson-author.ts',{
+  cleanClinicalTitle:value=>value,parseTeachingPacket:value=>value,teachingLines:()=>source,
+  matchCuratedClassVisual:()=>null,parseRetryAfterMs:()=>null,
+ });
+ const record={title:'Test concept',consolidated_notes:source.join(' ')};
+ const plan={title:'Test concept',bank_question_id:'',beats:[
+  {subtopic:'Follow the mechanism',speech:'A causes B because the first process changes the second, which explains why clinicians connect it with a later finding. Follow A into B, then see how that relationship clarifies C in context.',notes:['A causes B through a change in the first process, linking the mechanism to its later clinical finding.'],fact_ids:[0],use_model:true,activity:''},
+  {subtopic:'Apply the distinction',speech:'B explains C because the downstream change alters the tissue response. Keep the direction of the mechanism in mind, since reversing it would change the interpretation of this clinical pattern.',notes:['B explains C because the downstream change alters the tissue response and guides interpretation.'],fact_ids:[1],use_model:false,activity:''},
+ ]};
+ assert.equal(validateAuthoredLesson(plan,record,null,true).beats.filter(beat=>beat.use_model).length,1);
+ assert.throws(()=>validateAuthoredLesson({...plan,beats:plan.beats.map(beat=>({...beat,use_model:false}))},record,null,true),/exactly one relevant teaching beat/);
+});
 test('course-only questions use medical knowledge while uploaded classes retain evidence grounding and ownership',async()=>{
  for(const mode of ['course','uploaded']){
   const sid='11111111-1111-4111-8111-111111111111', audible='22222222-2222-4222-8222-222222222222';

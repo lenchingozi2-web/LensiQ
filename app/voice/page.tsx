@@ -166,7 +166,7 @@ function VoiceTutorContent() {
   const [ambienceOpen, setAmbienceOpen] = useState(false);
   const [ambienceId, setAmbienceId] = useState('deep-focus');
   const [ambienceNotice, setAmbienceNotice] = useState('');
-  const [ambienceVolume, setAmbienceVolume] = useState(0.32);
+  const [ambienceVolume, setAmbienceVolume] = useState(0.08);
   const [recordingDownloadUrl, setRecordingDownloadUrl] = useState<string | null>(null);
   const [recordingReady, setRecordingReady] = useState(false);
   const roomRef = useRef<LiveKitRoom | null>(null);
@@ -1017,6 +1017,10 @@ function VoiceTutorContent() {
   const startSession = async () => {
     if (startingRef.current || connecting || connected || rag.selecting || ((rag.files.length || rag.resumeId) && !rag.ready)) return;
     startingRef.current=true;
+    if (!ambienceEnabled) void playAmbience().catch((ambienceError) => {
+      clientStage('AMBIENCE_PLAYBACK_BLOCKED', { error: String(ambienceError) });
+      setAmbienceNotice('Background ambience is ready but your browser needs a playback tap. Use Choose sound or Turn ambience on.');
+    });
     if (directTransport) directClass.unlock();
     try{
       if(!await rag.validate()){
@@ -1773,4 +1777,3 @@ function VoiceTutorContent() {
 export default function VoicePage() {
   return <Suspense fallback={<div className="min-h-screen bg-[#080d16]" />}><VoiceTutorContent /></Suspense>;
 }
-

@@ -9,7 +9,7 @@ import { parseRetryAfterMs } from '@/lib/http/retry-after';
 export type BankQuestion={id:string;question:string;answer:string};
 type AuthorOptions={directSegment?:boolean;env?:Record<string,string|undefined>;fetcher?:typeof fetch;question?:BankQuestion|null;schema?:Record<string,unknown>;maxTokens?:number;signal?:AbortSignal;sessionBrief?:Record<string,unknown>;validate?:(value:unknown)=>unknown};
 export const TEACHING_VERSION=3;
-const AUTHOR_REVISION=10;
+const AUTHOR_REVISION=11;
 export function teachingFingerprint(record:ConceptRecord){return createHash('sha256').update(record.title+'\n'+record.consolidated_notes).digest('hex');}
 const MAX_SEGMENT_CHARS=1150*4;
 const MAX_SEGMENT_FACTS=24;
@@ -229,7 +229,11 @@ function typedClinicalQuantities(text:string):string[]{
   for(const match of text.matchAll(age))if(match[1])add(match[1]);
   return [...found];
 }
-export function validateAuthoredLesson(raw:unknown,record:ConceptRecord,question?:BankQuestion|null):{title:string;beats:Array<{subtopic:string;speech:string;notes:string[];fact_ids:number[];use_model:boolean;activity:string}>}{
+function causalSketch(note:string):string[]|undefined{
+  const match=note.match(/^(.{8,100}?)\s+(causes?|leads? to|results? in|produces?|therefore|so that)\s+(.{8,140}?)(?:[.;]|$)/i);
+  return match?[match[1].trim(),match[2].trim(),match[3].trim()]:undefined;
+}
+export function validateAuthoredLesson(raw:unknown,record:ConceptRecord,question?:BankQuestion|null,requireVisual=false):{title:string;beats:Array<{subtopic:string;speech:string;notes:string[];fact_ids:number[];use_model:boolean;activity:string}>}{
   const value=normalizeTeachingPlan(raw),facts=teachingLines(record.title,record.consolidated_notes);
   if(!Array.isArray(value.beats)||value.beats.length<2||value.beats.length>5)throw new Error('Expected a short teaching sequence');
   const covered=new Set<number>();
@@ -249,6 +253,7 @@ export function validateAuthoredLesson(raw:unknown,record:ConceptRecord,question
     ids.forEach(id=>covered.add(id));
     return{subtopic:typeof b.subtopic==='string'?b.subtopic.trim().slice(0,120):'',speech,notes,fact_ids:ids,use_model:b.use_model===true,activity:typeof b.activity==='string'?b.activity.slice(0,220):''};
   });
+  if(requireVisual&&beats.filter(beat=>beat.use_model).length!==1)throw new Error('The approved visual must be used in exactly one relevant teaching beat; explain what the displayed visual actually shows.');
   const missingFacts=facts.flatMap((text,id)=>covered.has(id)?[]:[{id,text}]);
   if(missingFacts.length){
     const error=new Error('A source detail was left out of the teaching plan. Missing fact IDs: '+missingFacts.map(fact=>fact.id).join(', ')) as Error & {missingFacts?:typeof missingFacts};
@@ -293,7 +298,7 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
         if(!raw||typeof raw!=='object')throw new Error('Cached teaching segment missing');
         const segment=raw as Record<string,unknown>;
         return validateAuthoredLesson({title:segment.title,bank_question_id:index===0?options.question?.id||'':'',beats:segment.beats},
-          segmentRecord(record,segments[index]),index===0?options.question:null);
+          segmentRecord(record,segments[index]),index===0?options.question:null,index===0&&Boolean(visual));
       });
     }catch{lessons=[];}
   }
@@ -310,7 +315,7 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
           session_brief:{...(options.sessionBrief||{}),teaching_segment:index+1,teaching_segment_count:segments.length}};
         const lesson=await generateTeachingJson(INSTRUCTION,input,{
           ...options,signal:planningSignal,schema:teachingSchema(question?.id),
-          validate:raw=>validateAuthoredLesson(raw,part,question),
+          validate:raw=>validateAuthoredLesson(raw,part,question,index===0&&Boolean(visual)),
         }) as AuthoredPlan;
         lessons.push(lesson);
       }
@@ -336,11 +341,13 @@ export async function authorTeachingPacket(sessionId:string,syllabusId:string,ve
       .map(ref=>({file_name:String(ref.file_name),page_number:typeof ref.page_number==='number'?ref.page_number:null})):[];
     return lesson.beats.map(beat=>{
       const index=cueIndex++;
-      const show=Boolean(visual&&!modelShown&&index<totalCues-1&&beat.use_model);
+      const show=Boolean(visual&&!modelShown&&beat.use_model);
       if(show)modelShown=true;
       const activity=show?(beat.activity||(visual!.mode==='physiology_sim'?'Try adjusting one slider and watch how the result changes.':visual!.mode==='source_diagram'?'Look at how these structures connect in this diagram.':'Take a moment to look at '+String(visual!.title || lesson.title)+' while we connect it to this mechanism.')):'';
+      const sketch=beat.notes.map(causalSketch).find(Boolean);
       return{id:record.id+'-lesson-'+index,mode:(show?visual!.mode:'whiteboard') as VisualCue['mode'],title:beat.subtopic||lesson.title,
         spoken_text:beat.speech+(activity?' '+activity:''),learning_activity:activity,steps:beat.notes,source_fact_ids:beat.fact_ids,
+        ...(sketch?{mechanism_flow_arrows:sketch}:{}),
         ...(options.question&&beat.speech.includes('?')&&index<totalCues-1?{reflection_pause_ms:4000}:{}),
         ...(show?{asset_url:typeof visual!.asset_url==='string'?visual!.asset_url:undefined,structure_id:typeof visual!.structure_id==='string'?visual!.structure_id:undefined}:{}),citations:refs.slice(0,4)};
     });

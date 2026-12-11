@@ -56,6 +56,18 @@ export async function compileStep(userId:string, syllabusId:string, action:strin
     const found=await db.from('syllabus_concept_nodes').select('id,title,consolidated_notes,key_details_json,source_citations_json,visual_spec_json').match(scope).eq('id',itemId).eq('node_type','concept').single();
     check(found.error);
     const concept=found.data!;
+    const citations=Array.isArray(concept.source_citations_json)?concept.source_citations_json:[];
+    const pageCitation=citations.find((citation:unknown)=>citation&&typeof citation==='object'&&typeof (citation as Record<string,unknown>).file_name==='string'&&typeof (citation as Record<string,unknown>).page_number==='number') as {file_name:string;page_number:number}|undefined;
+    const curated=matchCuratedClassVisual(concept.title,concept.consolidated_notes);
+    if(!curated&&pageCitation&&/\.pdf$/i.test(pageCitation.file_name)){
+      const source=await db.from('study_documents').select('storage_path,original_name').eq('syllabus_id',syllabusId).eq('user_id',userId).eq('original_name',pageCitation.file_name).maybeSingle();
+      check(source.error);
+      if(source.data?.storage_path){
+        const signed=await db.storage.from('study-documents').createSignedUrl(source.data.storage_path,3600);
+        check(signed.error);
+        if(signed.data?.signedUrl)concept.visual_spec_json={...(concept.visual_spec_json||{}),mode:'source_diagram',asset_url:signed.data.signedUrl+'#page='+pageCitation.page_number,title:source.data.original_name+' · page '+pageCitation.page_number};
+      }
+    }
     const direct=process.env.NEXT_PUBLIC_LIVE_CLASS_TRANSPORT!=='livekit';
     const authored=direct?await authorDirectTeachingSegment(syllabusId,syllabusId,1,concept,0,{signal}):null;
     const packet=authored?.packet??await authorTeachingPacket(syllabusId,syllabusId,1,concept,{signal});
